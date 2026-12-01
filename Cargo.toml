@@ -18,10 +18,10 @@ gpui = { package = "gpui-pre", version = "=0.3.10" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit"] }
 image = "0.25.10"
 # Reading git state in-process (worktrees, status, ahead/behind): no `git` process to start. Writes stay on the CLI.
-gix = { version = "0.90", default-features = false, features = ["status", "revision", "sha1"] }
+gix = { version = "0.91", default-features = false, features = ["status", "revision", "sha1"] }
 # Watching a session's scratch folder for the file explorer (ReadDirectoryChangesW, inotify, FSEvents).
-jiff = "0.2.42"
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+jiff = "1.0.3"
+notify = { version = "9", default-features = false, features = ["macos_fsevent"] }
 polling = "3"
 # Markdown in Claude chat replies (kynex-core/src/markdown.rs).
 pulldown-cmark = { version = "0.13", default-features = false }
