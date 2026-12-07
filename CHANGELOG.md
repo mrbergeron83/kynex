@@ -5,9 +5,11 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.43] - 2026-12-06
+
 ### Changed
 
-- Git diff viewer: Histogram diffs with Zed-style intra-line word-diff highlights, an always-visible colour-coded overview scrollbar showing added and removed regions with click-to-jump and active-change markers, a clearly visible horizontal scrollbar, clearer Prev / Next navigation, and a Full / Changes-only toggle in the file diff modal.
+- Git diff viewer: Histogram diffs with Zed-style intra-line word-diff highlights, an always-visible colour-coded overview scrollbar showing added and removed regions with click-to-jump and active-change markers, a clearly visible horizontal scrollbar, clearer Prev / Next navigation, and a Full / Changes-only toggle in the file diff modal (#556).
 
 ## [0.0.42] - 2026-11-24
 
@@ -1119,7 +1121,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.42...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.43...HEAD
+[0.0.43]: https://github.com/mrbergeron83/kynex/compare/v0.0.42...v0.0.43
 [0.0.42]: https://github.com/mrbergeron83/kynex/compare/v0.0.41...v0.0.42
 [0.0.41]: https://github.com/mrbergeron83/kynex/compare/v0.0.40...v0.0.41
 [0.0.40]: https://github.com/mrbergeron83/kynex/compare/v0.0.39...v0.0.40
