@@ -397,7 +397,7 @@ impl KynexApp {
             .gap_1()
             .child(heading(
                 "Keep awake",
-                "Stops idle sleep while agents are working. The screen still turns off and locks.",
+                "Stops idle sleep while agents are working or waiting on you. The screen still turns off and locks.",
                 t,
             ))
             .children(KeepAwake::ALL.into_iter().enumerate().map(|(n, k)| {

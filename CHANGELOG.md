@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep awake (`WhileWorking`) now also holds off idle sleep while an agent is waiting on you (`NeedsYou`) or running background tasks (#561).
+
 ## [0.0.43] - 2026-12-06
 
 ### Changed

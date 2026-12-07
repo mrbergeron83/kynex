@@ -152,6 +152,8 @@ pub struct ClaudePane {
     name: Option<String>,
     /// A turn was running as of the last wake.
     was_busy: bool,
+    /// Background tasks were running as of the last wake.
+    had_tasks: bool,
 }
 
 impl EventEmitter<ClaudeChatEvent> for ClaudePane {}
@@ -281,6 +283,7 @@ impl ClaudePane {
             reported_id,
             name: None,
             was_busy: false,
+            had_tasks: false,
         };
         // A model given with the pane (a restart, a pick kept with it) is this session's own.
         // On OpenRouter the app fills in its default when the pane has none: that's no pin.
@@ -396,6 +399,7 @@ impl ClaudePane {
     /// Ends the process; the transcript stays, and the next message resumes it.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         self.session.kill();
+        self.sync_tasks(cx);
         self.set_status(AgentState::Idle, "Stopped", cx);
         cx.notify();
     }
@@ -485,6 +489,14 @@ impl ClaudePane {
             cx.emit(ClaudeChatEvent::TurnFinished);
         } else if self.state != AgentState::Done {
             self.set_status(AgentState::Idle, "Ready", cx);
+        }
+        self.sync_tasks(cx);
+    }
+
+    pub(super) fn sync_tasks(&mut self, cx: &mut Context<Self>) {
+        let has_tasks = self.session.has_tasks();
+        if std::mem::replace(&mut self.had_tasks, has_tasks) != has_tasks {
+            cx.emit(ClaudeChatEvent::TasksChanged(has_tasks));
         }
     }
 

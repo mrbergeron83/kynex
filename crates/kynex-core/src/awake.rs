@@ -1,6 +1,7 @@
-//! Keeping the computer awake while Claude works, so long turns and background
-//! tasks aren't cut off by idle sleep. Only idle *system* sleep is held off:
-//! the display still dims and locks, and lid-close or a manual Sleep still win.
+//! Keeping the computer awake while agents work, wait on you, or run background
+//! tasks, so long turns and prompts aren't cut off by idle sleep. Only idle *system*
+//! sleep is held off: the display still dims and locks, and lid-close or a manual
+//! Sleep still win.
 //!
 //! - Windows: a power request (`PowerSetRequest(PowerRequestSystemRequired)`),
 //!   not `SetThreadExecutionState`, which is cleared when its thread ends.
@@ -12,11 +13,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::agent_panes::AgentState;
+
 /// The Keep awake setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeepAwake {
     Off,
-    /// While a session is mid-turn or has background tasks running.
+    /// While an agent is working, waiting on you, or running background tasks.
     #[default]
     WhileWorking,
     /// As long as Kynex runs.
@@ -29,20 +32,26 @@ impl KeepAwake {
     pub fn label(self) -> &'static str {
         match self {
             Self::Off => "Off",
-            Self::WhileWorking => "While Claude is working or background tasks run",
+            Self::WhileWorking => "While an agent is working, waiting on you, or running background tasks",
             Self::Always => "Always, while Kynex is open",
         }
     }
 
     /// Whether to hold the computer awake, given whether any session is
-    /// `working` (mid-turn, or with background tasks running).
-    pub fn wanted(self, working: bool) -> bool {
+    /// `active` (working, waiting on you, or running background tasks).
+    pub fn wanted(self, active: bool) -> bool {
         match self {
             Self::Off => false,
-            Self::WhileWorking => working,
+            Self::WhileWorking => active,
             Self::Always => true,
         }
     }
+}
+
+/// Whether an agent in `state` (with `has_tasks` running in the background) should
+/// keep the computer awake under [`KeepAwake::WhileWorking`].
+pub fn keeps_awake(state: AgentState, has_tasks: bool) -> bool {
+    matches!(state, AgentState::Working | AgentState::NeedsYou) || has_tasks
 }
 
 /// Holds idle sleep off while it lives; dropping it lets the computer sleep again.
@@ -213,6 +222,16 @@ mod tests {
         assert!(KeepAwake::WhileWorking.wanted(true));
         assert!(KeepAwake::Always.wanted(false));
         assert_eq!(KeepAwake::default(), KeepAwake::WhileWorking);
+    }
+
+    #[test]
+    fn keeps_awake_while_working_waiting_or_running_tasks() {
+        assert!(!keeps_awake(AgentState::Idle, false));
+        assert!(!keeps_awake(AgentState::Done, false));
+        assert!(keeps_awake(AgentState::Working, false));
+        assert!(keeps_awake(AgentState::NeedsYou, false));
+        assert!(keeps_awake(AgentState::Idle, true));
+        assert!(keeps_awake(AgentState::Done, true));
     }
 
     #[cfg(windows)]

@@ -132,10 +132,11 @@ impl KynexApp {
             .map_or(Lamp::Idle, |&id| self.instance_lamp(id))
     }
 
-    /// Whether any live agent instance (CLI or Claude Chat, visible or parked) is currently working.
-    pub(super) fn any_agent_working(&self) -> bool {
-        self.agent_instances.values().any(|a| a.tracker.state() == AgentState::Working)
-            || self.claude_chats.values().any(|c| c.state == AgentState::Working)
+    /// Whether any live agent instance (CLI or Claude Chat, visible or parked) is working,
+    /// waiting on you, or running background tasks.
+    pub(super) fn any_agent_keeping_awake(&self) -> bool {
+        self.agent_instances.values().any(|a| kynex_core::awake::keeps_awake(a.tracker.state(), false))
+            || self.claude_chats.values().any(|c| kynex_core::awake::keeps_awake(c.state, c.has_tasks))
     }
 
     /// Whether any live instance inside `project` (or its workspaces) is working.

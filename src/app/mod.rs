@@ -457,12 +457,13 @@ impl KynexApp {
         self.saved.write();
     }
 
-    /// Holds off idle sleep while any agent is working (when Keep awake is enabled).
+    /// Holds off idle sleep while any agent is working, waiting on you, or running background tasks
+    /// (when Keep awake is enabled).
     pub(super) fn sync_awake(&mut self) {
-        let busy = self.any_agent_working();
-        let want = self.saved.keep_awake.wanted(busy);
+        let active = self.any_agent_keeping_awake();
+        let want = self.saved.keep_awake.wanted(active);
         if want && self.awake.is_none() && !self.awake_failed {
-            match kynex_core::awake::Awake::hold("Kynex agent working") {
+            match kynex_core::awake::Awake::hold("Kynex agent active") {
                 Ok(a) => self.awake = Some(a),
                 Err(e) => {
                     self.awake_failed = true;

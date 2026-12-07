@@ -70,6 +70,8 @@ pub enum ClaudeChatEvent {
     /// A background task ended (or a Monitor saw something): a toast if the
     /// pane isn't in sight.
     TaskEnded(kynex_core::claude::tasks::Notice),
+    /// Whether this session has background tasks running changed (for Keep awake).
+    TasksChanged(bool),
     /// The account's usage limits, as the CLI reported them, for the footer.
     LimitsReported(kynex_core::claude::usage::Limits),
     /// A request failed because this OpenRouter model takes no tool calls.
