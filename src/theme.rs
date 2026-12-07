@@ -331,6 +331,16 @@ impl Palette {
         self.editor.l > 0.5
     }
 
+    /// Stronger tint for changed words inside an added diff line (Zed-style word diff).
+    pub fn diff_add_word(&self) -> Hsla {
+        self.success.opacity(if self.is_light() { 0.30 } else { 0.32 })
+    }
+
+    /// Stronger tint for changed words inside a removed diff line (Zed-style word diff).
+    pub fn diff_del_word(&self) -> Hsla {
+        self.error.opacity(if self.is_light() { 0.28 } else { 0.34 })
+    }
+
     /// The window dimmed behind a modal, menu-like overlay or the palette.
     pub fn scrim(&self) -> Hsla {
         ca(0x000000, 0.25)

@@ -14,21 +14,34 @@ use kynex_core::fmt::ago_unix;
 use kynex_core::git::{self, FileDiff, LineKind};
 use kynex_core::highlight::{self, Lang, Side, Token};
 
+use super::overview_bar::{HBAR_HEIGHT, MarkKind, OVERVIEW_WIDTH, OverviewMark, horizontal_bar, overview_bar};
 use super::{GitView, Selection};
 use crate::theme::{Palette, mono, theme};
-use crate::ui::{Icon, Tooltip, code, icon, outline_button, scrollbar, spinner};
+use crate::ui::{Icon, Tooltip, code, icon, outline_button, spinner};
 
 pub(crate) const ROW_HEIGHT: f32 = 20.;
-/// Two line-number columns and the +/- sign.
-pub(crate) const GUTTER: f32 = 104.;
+/// Left diff indicator bar, two line-number columns, and the +/- sign.
+pub(crate) const GUTTER: f32 = 108.;
 /// The code's font size, in pixels.
 pub(crate) const TEXT_SIZE: f32 = 12.5;
 
 #[derive(Clone)]
 pub(crate) enum Row {
-    File { path: SharedString, old_path: Option<SharedString>, added: usize, removed: usize },
+    File {
+        path: SharedString,
+        old_path: Option<SharedString>,
+        added: usize,
+        removed: usize,
+    },
     Hunk(SharedString),
-    Line { kind: LineKind, old: Option<u32>, new: Option<u32>, text: SharedString, tokens: Rc<[(Range<usize>, Token)]> },
+    Line {
+        kind: LineKind,
+        old: Option<u32>,
+        new: Option<u32>,
+        text: SharedString,
+        tokens: Rc<[(Range<usize>, Token)]>,
+        word_diffs: Rc<[Range<usize>]>,
+    },
     Note(SharedString),
 }
 
@@ -36,6 +49,7 @@ pub(crate) enum Row {
 #[derive(Default)]
 pub struct DiffState {
     rows: Rc<Vec<Row>>,
+    marks: Rc<Vec<OverviewMark>>,
     /// The row with the most characters, which sizes the list's width.
     widest: usize,
     added: usize,
@@ -55,6 +69,10 @@ impl DiffState {
 
     pub(crate) fn rows(&self) -> Rc<Vec<Row>> {
         self.rows.clone()
+    }
+
+    pub(crate) fn marks(&self) -> Rc<Vec<OverviewMark>> {
+        self.marks.clone()
     }
 
     /// Index of the row with the most characters, which sizes the list's width.
@@ -96,15 +114,20 @@ impl DiffState {
                     })
                     .unwrap_or_default()
                     .into_iter();
+                let pairs: Vec<(LineKind, &str)> =
+                    h.lines.iter().zip(&texts).map(|(l, t)| (l.kind, t.as_str())).collect();
+                let mut word_diffs = git::compute_hunk_word_diffs(&pairs).into_iter();
                 rows.extend(h.lines.iter().zip(texts).map(|(l, text)| Row::Line {
                     kind: l.kind,
                     old: l.old,
                     new: l.new,
                     text: text.into(),
                     tokens: tokens.next().unwrap_or_default().into(),
+                    word_diffs: word_diffs.next().unwrap_or_default().into(),
                 }));
             }
         }
+        let marks = collect_marks(&rows);
         let width = |r: &Row| match r {
             Row::Line { text, .. } | Row::Hunk(text) | Row::Note(text) => text.len(),
             Row::File { path, .. } => path.len(),
@@ -115,10 +138,31 @@ impl DiffState {
             added: files.iter().map(|f| f.added).sum(),
             removed: files.iter().map(|f| f.removed).sum(),
             rows: Rc::new(rows),
+            marks: Rc::new(marks),
             loading: false,
             error: None,
         }
     }
+}
+
+fn collect_marks(rows: &[Row]) -> Vec<OverviewMark> {
+    let mut marks: Vec<OverviewMark> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        let kind = match row {
+            Row::Line { kind: LineKind::Added, .. } => MarkKind::Added,
+            Row::Line { kind: LineKind::Removed, .. } => MarkKind::Removed,
+            _ => continue,
+        };
+        if let Some(last) = marks.last_mut()
+            && last.kind == kind
+            && last.end == i
+        {
+            last.end = i + 1;
+        } else {
+            marks.push(OverviewMark { start: i, end: i + 1, kind });
+        }
+    }
+    marks
 }
 
 impl GitView {
@@ -151,27 +195,52 @@ impl GitView {
             centered("No changes", &t).into_any_element()
         } else {
             let rows = self.diff.rows.clone();
+            let total = rows.len();
+            let marks = self.diff.marks.clone();
             let t2 = t.clone();
             let scroll = self.diff_scroll.clone();
-            let list = uniform_list("git-diff", rows.len(), move |range, _, _| {
+            let list = uniform_list("git-diff", total, move |range, _, _| {
                 // Rows are drawn after this frame's scroll is settled, so the
                 // gutter can stay put by moving back as far as the list moved.
                 let scrolled = -f32::from(scroll.0.borrow().base_handle.offset().x);
-                range.map(|i| render_row(&rows[i], scrolled, &t2)).collect()
+                range.map(|i| render_row(&rows[i], scrolled, false, &t2)).collect()
             })
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .with_width_from_item(Some(self.diff.widest))
             .track_scroll(&self.diff_scroll)
             .flex_1();
             div()
-                .relative()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(list)
-                .child(scrollbar::vertical("git-diff-bar", self.diff_scroll.clone()))
-                .child(scrollbar::scrollbar("git-diff-hbar", self.diff_scroll.clone(), gpui::Axis::Horizontal))
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_h_0()
+                        .child(div().flex().flex_col().flex_1().min_w_0().min_h_0().child(list))
+                        .child(overview_bar("git-diff-overview", self.diff_scroll.clone(), total, marks, None)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .h(px(HBAR_HEIGHT))
+                        .child(
+                            div().flex_1().min_w_0().child(horizontal_bar("git-diff-hbar", self.diff_scroll.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(OVERVIEW_WIDTH))
+                                .h_full()
+                                .bg(t.panel)
+                                .border_t_1()
+                                .border_l_1()
+                                .border_color(t.border_variant),
+                        ),
+                )
                 .into_any_element()
         };
         div().flex().flex_col().size_full().child(header).child(body).into_any_element()
@@ -321,7 +390,8 @@ fn files_label(diff: &DiffState) -> String {
 }
 
 /// `scrolled`: how far the list is scrolled sideways.
-pub(crate) fn render_row(row: &Row, scrolled: f32, t: &Palette) -> AnyElement {
+/// `active`: whether this row belongs to the currently focused change hunk.
+pub(crate) fn render_row(row: &Row, scrolled: f32, active: bool, t: &Palette) -> AnyElement {
     // The font is set here, not on the list: the list measures its widest row
     // outside its own text style, and that width is how far it scrolls.
     let base = div()
@@ -358,12 +428,26 @@ pub(crate) fn render_row(row: &Row, scrolled: f32, t: &Palette) -> AnyElement {
         Row::Note(text) => {
             base.pl(px(GUTTER)).text_color(t.text_placeholder).italic().child(text.clone()).into_any_element()
         }
-        Row::Line { kind, old, new, text, tokens } => {
-            let (bg, gutter, sign, fg): (Option<Hsla>, Option<Hsla>, &str, Hsla) = match kind {
-                LineKind::Added => (Some(t.diff_add), Some(t.success.opacity(0.12)), "+", t.text),
-                LineKind::Removed => (Some(t.diff_del), Some(t.error.opacity(0.12)), "-", t.text),
-                LineKind::Context => (None, None, " ", t.text_muted),
-                LineKind::NoNewline => (None, None, " ", t.text_placeholder),
+        Row::Line { kind, old, new, text, tokens, word_diffs } => {
+            let (bg, gutter_tint, bar_color, word_bg, sign, fg) = match kind {
+                LineKind::Added => (
+                    Some(t.diff_add),
+                    Some(t.success.opacity(0.12)),
+                    Some(if active { t.accent } else { t.success }),
+                    Some(t.diff_add_word()),
+                    "+",
+                    t.text,
+                ),
+                LineKind::Removed => (
+                    Some(t.diff_del),
+                    Some(t.error.opacity(0.12)),
+                    Some(if active { t.accent } else { t.error }),
+                    Some(t.diff_del_word()),
+                    "-",
+                    t.text,
+                ),
+                LineKind::Context => (None, None, None, None, " ", t.text_muted),
+                LineKind::NoNewline => (None, None, None, None, " ", t.text_placeholder),
             };
             let number = |n: Option<u32>| {
                 div()
@@ -375,17 +459,18 @@ pub(crate) fn render_row(row: &Row, scrolled: f32, t: &Palette) -> AnyElement {
                     .justify_end()
                     .pr_2()
                     .text_color(t.text_placeholder)
-                    .when_some(gutter, |d, g| d.bg(g))
+                    .when_some(gutter_tint, |d, g| d.bg(g))
                     .child(n.map(|n| n.to_string()).unwrap_or_default())
             };
-            // Numbers and sign stay at the left edge while the code scrolls under
-            // them, so they need an opaque background: the editor's, then the row's.
+            // Numbers, diff indicator bar and sign stay at the left edge while code scrolls
+            // under them, so they need an opaque background: the editor's, then the row's.
             let gutter = div().absolute().top_0().left(px(scrolled)).h_full().bg(t.editor).child(
                 div()
                     .flex()
                     .items_center()
                     .h_full()
                     .when_some(bg, |d, bg| d.bg(bg))
+                    .child(div().w(px(4.)).h_full().flex_none().when_some(bar_color, |d, c| d.bg(c)))
                     .child(number(*old))
                     .child(number(*new))
                     .child(
@@ -402,6 +487,12 @@ pub(crate) fn render_row(row: &Row, scrolled: f32, t: &Palette) -> AnyElement {
                             .child(sign),
                     ),
             );
+            let highlights = match word_bg {
+                Some(wbg) if !word_diffs.is_empty() => {
+                    code::diff_styles(tokens, word_diffs, text.len(), &t.syntax, wbg)
+                }
+                _ => code::styles(tokens, &t.syntax),
+            };
             base.relative()
                 .pl(px(GUTTER))
                 .when_some(bg, |d, bg| d.bg(bg))
@@ -410,7 +501,7 @@ pub(crate) fn render_row(row: &Row, scrolled: f32, t: &Palette) -> AnyElement {
                         .pr_4()
                         .text_color(fg)
                         .when(*kind == LineKind::NoNewline, |d| d.italic())
-                        .child(StyledText::new(text.clone()).with_highlights(code::styles(tokens, &t.syntax))),
+                        .child(StyledText::new(text.clone()).with_highlights(highlights)),
                 )
                 .child(gutter)
                 .into_any_element()

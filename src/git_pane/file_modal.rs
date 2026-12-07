@@ -1,9 +1,10 @@
 //! One changed file as a whole, read-only, in a modal over the window. Text shows every
-//! line with the changes tinted, buttons (and keys) to jump between changes, and a caret
-//! and selection to copy from (`file_text.rs`). Images show before / after, PDFs their
-//! pages, other binaries a placeholder (`file_media.rs`). A file partly staged can show
-//! all its changes, the staged ones or the unstaged ones.
+//! line (or compact hunks) with word-level diff highlights, a colour-coded overview
+//! scrollbar, a clearly visible horizontal scrollbar, Prev/Next change navigation, and
+//! a caret and selection to copy from (`file_text.rs`). Images show before / after,
+//! PDFs their pages, other binaries a placeholder (`file_media.rs`).
 
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,7 +22,7 @@ use super::file_text::TextMenu;
 use crate::git::diff_view::{DiffState, chip, counts, split_path};
 use crate::theme::theme;
 use crate::ui::wash::row_wash;
-use crate::ui::{Icon, Tooltip, icon_button, spinner};
+use crate::ui::{Icon, Tooltip, icon, icon_button, spinner};
 
 /// What the view asks of the app.
 pub enum FileDiffEvent {
@@ -35,6 +36,8 @@ impl EventEmitter<FileDiffEvent> for FileDiffView {}
 
 /// Rows kept above a change when jumping to it.
 const CONTEXT_ABOVE: usize = 3;
+/// Unchanged lines kept around each change in compact ("Changes") mode.
+const COMPACT_CONTEXT: usize = 3;
 
 /// What the body shows.
 pub(super) enum Body {
@@ -62,13 +65,15 @@ pub struct FileDiffView {
     /// How much of the file is staged: partly, and the sides can be shown apart.
     staged: Staged,
     side: DiffSide,
+    /// Show only changed hunks with 3 lines of context instead of the whole file.
+    compact: bool,
     pub(super) state: DiffState,
-    /// The file's flags and counts, for text; its lines live in `state`.
-    meta: Option<FileDiff>,
+    /// The whole-file diff kept so toggling Full / Changes is instant.
+    raw_diff: Option<FileDiff>,
     pub(super) body: Body,
-    /// Where each change starts, as row indices.
-    starts: Vec<usize>,
-    current: usize,
+    /// Row ranges of each change block in the currently displayed `state`, in order.
+    pub(super) blocks: Vec<Range<usize>>,
+    pub(super) current: usize,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) caret: Caret,
     /// A drag-selection is under way.
@@ -111,10 +116,11 @@ impl FileDiffView {
             untracked,
             staged,
             side: DiffSide::All,
+            compact: false,
             state: DiffState::default(),
-            meta: None,
+            raw_diff: None,
             body: Body::Loading,
-            starts: Vec::new(),
+            blocks: Vec::new(),
             current: 0,
             scroll: UniformListScrollHandle::new(),
             caret: Caret::default(),
@@ -167,15 +173,16 @@ impl FileDiffView {
                 if this.side != side {
                     return;
                 }
-                this.starts.clear();
+                this.blocks.clear();
                 this.current = 0;
-                this.meta = None;
+                this.raw_diff = None;
                 this.state = DiffState::default();
                 let body = match loaded {
                     Err(e) => Body::Failed(e),
                     Ok(Prepared::Pictures(before, after)) => Body::Pictures { before, after },
                     Ok(Prepared::Other(Loaded::Text(d))) => {
-                        this.show_text(d);
+                        this.raw_diff = Some(d);
+                        this.rebuild_text(None);
                         Body::Text
                     }
                     Ok(Prepared::Other(Loaded::Pdf(Side::Ready(bytes)))) => {
@@ -187,7 +194,6 @@ impl FileDiffView {
                     Ok(Prepared::Other(Loaded::Pdf(Side::TooLarge(size)))) => Body::TooLarge { size },
                     Ok(Prepared::Other(Loaded::Pdf(Side::Failed(e)))) => Body::Failed(e),
                     Ok(Prepared::Other(Loaded::Pdf(Side::Missing))) => Body::Failed("The file isn't there".into()),
-                    // Pictures come prepared; the arm is only for completeness.
                     Ok(Prepared::Other(Loaded::Pictures { before, after })) => {
                         Body::Pictures { before: before.into(), after: after.into() }
                     }
@@ -202,29 +208,42 @@ impl FileDiffView {
         .detach();
     }
 
-    fn show_text(&mut self, mut d: FileDiff) {
-        // A hunk's header is a row before its lines.
-        let mut row = 0;
-        if self.plain {
-            // Just the lines: no hunk header row.
-            d.hunks.iter_mut().for_each(|h| h.header.clear());
+    fn rebuild_text(&mut self, target_block: Option<usize>) {
+        let Some(raw) = self.raw_diff.as_ref() else { return };
+        let mut shown = if self.compact && !self.plain && (raw.added > 0 || raw.removed > 0) {
+            git::compact_diff(raw, COMPACT_CONTEXT)
+        } else {
+            raw.clone()
+        };
+        if self.plain || !self.compact {
+            // Whole-file view needs no `@@ ... @@` banner row at the top.
+            shown.hunks.iter_mut().for_each(|h| h.header.clear());
         }
-        for h in &d.hunks {
-            row += usize::from(!self.plain);
-            self.starts.extend(git::change_starts(&h.lines).into_iter().map(|i| row + i));
+
+        self.blocks.clear();
+        let mut row = 0;
+        for h in &shown.hunks {
+            if !h.header.is_empty() {
+                row += 1;
+            }
+            for blk in git::extract_change_blocks(&h.lines) {
+                self.blocks.push((row + blk.lines.start)..(row + blk.lines.end));
+            }
             row += h.lines.len();
         }
-        self.state = DiffState::new(std::slice::from_ref(&d), false);
-        d.hunks.clear();
-        self.meta = Some(d);
+
+        self.state = DiffState::new(std::slice::from_ref(&shown), false);
         self.caret = Caret::start(&super::file_text::RowLines(&self.state.rows()));
         if self.plain {
             let last = self.state.rows().len().saturating_sub(1);
-            let row = (self.line.unwrap_or(1).max(1) as usize - 1).min(last);
-            self.scroll.scroll_to_item(row.saturating_sub(CONTEXT_ABOVE), ScrollStrategy::Top);
-            self.caret = Caret::at(kynex_core::file_view::caret::Pos::new(row, 0));
+            let target = (self.line.unwrap_or(1).max(1) as usize - 1).min(last);
+            self.scroll.scroll_to_item(target.saturating_sub(CONTEXT_ABOVE), ScrollStrategy::Top);
+            self.caret = Caret::at(kynex_core::file_view::caret::Pos::new(target, 0));
+        } else if !self.blocks.is_empty() {
+            let idx = target_block.unwrap_or(0).min(self.blocks.len() - 1);
+            self.goto(idx);
         } else {
-            self.goto(0);
+            self.current = 0;
         }
     }
 
@@ -232,6 +251,15 @@ impl FileDiffView {
         if self.side != side {
             self.side = side;
             self.load(cx);
+            cx.notify();
+        }
+    }
+
+    fn toggle_compact(&mut self, compact: bool, cx: &mut Context<Self>) {
+        if self.compact != compact {
+            self.compact = compact;
+            let cur = self.current;
+            self.rebuild_text(Some(cur));
             cx.notify();
         }
     }
@@ -273,16 +301,62 @@ impl FileDiffView {
         )
     }
 
+    /// Full file / Changes toggle for text diffs with edits.
+    fn mode_toggle(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.plain || !matches!(self.body, Body::Text) || self.blocks.is_empty() {
+            return None;
+        }
+        let t = theme(cx).clone();
+        let pill = |id: &'static str, label: &'static str, compact: bool, tip: &'static str, cx: &mut Context<Self>| {
+            let on = self.compact == compact;
+            div()
+                .id(id)
+                .relative()
+                .flex()
+                .items_center()
+                .h(px(22.))
+                .px_2()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .text_color(if on { t.text } else { t.text_muted })
+                .child(row_wash(on, t.hover, t.active))
+                .child(label)
+                .tooltip(Tooltip::text(tip))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_compact(compact, cx)))
+        };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .gap_0p5()
+                .child(pill("file-diff-full", "Full", false, "Show the whole file with changes highlighted", cx))
+                .child(pill(
+                    "file-diff-changes",
+                    "Changes",
+                    true,
+                    "Show only changed hunks with 3 lines of context",
+                    cx,
+                ))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn active_rows(&self) -> Option<Range<usize>> {
+        self.blocks.get(self.current).cloned()
+    }
+
     fn goto(&mut self, n: usize) {
-        if let Some(&row) = self.starts.get(n) {
+        if let Some(block) = self.blocks.get(n) {
             self.current = n;
+            let row = block.start;
             self.scroll.scroll_to_item(row.saturating_sub(CONTEXT_ABOVE), ScrollStrategy::Top);
             self.caret = Caret::at(kynex_core::file_view::caret::Pos::new(row, 0));
         }
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
-        let n = self.starts.len();
+        let n = self.blocks.len();
         if n == 0 {
             return;
         }
@@ -326,7 +400,7 @@ impl FileDiffView {
     fn header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let (dir, name) = split_path(&self.path);
-        let status = match (&self.meta, &self.body) {
+        let status = match (&self.raw_diff, &self.body) {
             (Some(d), _) if d.new_file => Some(("Added", t.success)),
             (Some(d), _) if d.deleted => Some(("Deleted", t.error)),
             (Some(d), _) if d.old_path.is_some() => Some(("Renamed", t.info)),
@@ -337,13 +411,37 @@ impl FileDiffView {
             _ => None,
         };
         let text = matches!(self.body, Body::Text);
-        let (added, removed) = self.meta.as_ref().map_or((0, 0), |d| (d.added, d.removed));
+        let (added, removed) = self.raw_diff.as_ref().map_or((0, 0), |d| (d.added, d.removed));
         let status = status.filter(|_| !self.plain);
         let sides = self.sides(cx);
-        let total = self.starts.len();
+        let mode = self.mode_toggle(cx);
+        let total = self.blocks.len();
         let counter: SharedString =
             if total == 0 { "No changes".into() } else { format!("{} of {total}", self.current + 1).into() };
         let pdf = self.pdf_controls(cx);
+
+        let nav_button = |id: &'static str, ic: Icon, label: &'static str, forward: bool, tip_key: &'static str| {
+            let title = if forward { "Next change" } else { "Previous change" };
+            div()
+                .id(id)
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .h(px(24.))
+                .px_2()
+                .rounded_md()
+                .border_1()
+                .border_color(t.border_variant)
+                .text_xs()
+                .text_color(if total > 0 { t.text } else { t.text_placeholder })
+                .when(total > 0, |d| d.cursor_pointer().hover(|s| s.bg(t.hover)))
+                .when(!forward, |d| d.child(icon(ic, t.text_muted).size_3()).child(label))
+                .when(forward, |d| d.child(label).child(icon(ic, t.text_muted).size_3()))
+                .tooltip(Tooltip::with_meta(title, tip_key))
+                .on_click(cx.listener(move |this, _, _, cx| this.step(forward, cx)))
+        };
+
         div()
             .flex()
             .flex_none()
@@ -358,20 +456,13 @@ impl FileDiffView {
             .when_some(status, |d, (label, color)| d.child(chip(label, color, &t)))
             .child(div().flex_1())
             .children(sides)
+            .children(mode)
             .children(pdf)
             .when(text && !self.plain, |d| {
                 d.child(counts(added, removed, &t))
+                    .child(nav_button("file-diff-prev", Icon::ArrowUp, "Prev", false, "P · K · Shift+F7"))
                     .child(div().flex_none().text_xs().text_color(t.text_muted).child(counter))
-                    .child(
-                        icon_button("file-diff-prev", Icon::ArrowUp, cx)
-                            .tooltip(Tooltip::with_meta("Previous change", "P · K · Shift+F7"))
-                            .on_click(cx.listener(|this, _, _, cx| this.step(false, cx))),
-                    )
-                    .child(
-                        icon_button("file-diff-next", Icon::ArrowDown, cx)
-                            .tooltip(Tooltip::with_meta("Next change", "N · J · F7"))
-                            .on_click(cx.listener(|this, _, _, cx| this.step(true, cx))),
-                    )
+                    .child(nav_button("file-diff-next", Icon::ArrowDown, "Next", true, "N · J · F7"))
             })
             .when(self.plain, |d| {
                 let (path, line) = (self.root.join(&self.path), self.line);

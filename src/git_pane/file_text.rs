@@ -1,6 +1,9 @@
 //! The file viewer's text: the diff's rows with a caret and a selection over them, moved
-//! with the keys and dragged with the mouse, copied without the +/- signs. Read-only:
+//! with the keys and dragged with the mouse, copied without the +/- signs, beside an
+//! always-visible colour-coded overview scrollbar and a horizontal scrollbar. Read-only:
 //! nothing types into it. The caret's rules are `kynex_core::file_view::caret`.
+
+use std::ops::Range;
 
 use gpui::{
     AnyElement, ClipboardItem, Context, Hsla, KeyDownEvent, ListHorizontalSizingBehavior, MouseButton, MouseDownEvent,
@@ -12,8 +15,9 @@ use kynex_core::git::LineKind;
 
 use super::file_modal::FileDiffView;
 use crate::git::diff_view::{GUTTER, ROW_HEIGHT, Row, TEXT_SIZE, render_row};
+use crate::git::overview_bar::{HBAR_HEIGHT, OVERVIEW_WIDTH, horizontal_bar, overview_bar};
 use crate::theme::{mono, theme};
-use crate::ui::{menu_item, popover, px, scrollbar};
+use crate::ui::{menu_item, popover, px};
 
 /// The diff's rows as lines for the caret: only the file's own lines are text.
 pub(super) struct RowLines<'a>(pub &'a [Row]);
@@ -84,6 +88,9 @@ impl FileDiffView {
     fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let pos = self.pos_at(ev.position, window);
+        if let Some(idx) = self.blocks.iter().position(|b| b.contains(&pos.row)) {
+            self.current = idx;
+        }
         let (count, shift) = (ev.click_count, ev.modifiers.shift);
         self.edit_caret(|l, c| match count {
             1 if shift => c.drag_to(l, pos),
@@ -195,60 +202,72 @@ impl FileDiffView {
 
     pub(super) fn render_text(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
-        let rows = self.state.rows();
-        let scroll = self.scroll.clone();
-        let caret = self.caret;
+        let total = self.state.rows().len();
+        let marks = self.state.marks();
+        let active_range = self.active_rows();
         let focused = self.focus.is_focused(window);
-        let list = uniform_list("file-diff-rows", rows.len(), move |range, window, _| {
-            // The gutter stays put by moving back as far as the list moved sideways.
-            let scrolled = -f32::from(scroll.0.borrow().base_handle.offset().x);
-            range
-                .map(|i| {
-                    let row = render_row(&rows[i], scrolled, &t);
-                    let Row::Line { text, .. } = &rows[i] else { return row };
-                    let selected = caret.row_range(i, text.len());
-                    let on_caret = focused && caret.head.row == i;
-                    if selected.is_none() && !on_caret {
-                        return row;
-                    }
-                    let line = shape(text, window);
-                    let gutter = f32::from(real(GUTTER, window));
-                    let at = |ix: usize| gutter + f32::from(line.x_for_index(ix));
-                    let band = selected.map(|r| {
-                        // A selection that runs on to the next row shows past the line's end.
-                        let end = at(r.end) + if caret.takes_newline(i) { f32::from(real(6., window)) } else { 0. };
-                        div()
-                            .absolute()
-                            .top_0()
-                            .h_full()
-                            .left(gpui::px(at(r.start)))
-                            .w(gpui::px((end - at(r.start)).max(0.)))
-                            .bg(t.selection)
-                    });
-                    let bar = (on_caret && at(caret.head.col) >= scrolled + gutter).then(|| {
-                        div()
-                            .absolute()
-                            .top(px(2.))
-                            .h(px(ROW_HEIGHT - 4.))
-                            .left(gpui::px(at(caret.head.col)))
-                            .w(gpui::px(1.5))
-                            .bg(t.accent)
-                    });
-                    // The band goes under the row (its gutter covers it when scrolled), the caret over it.
-                    div().relative().children(band).child(row).children(bar).into_any_element()
-                })
-                .collect()
-        })
+
+        let list = uniform_list(
+            "file-diff-rows",
+            total,
+            cx.processor(move |this, range: Range<usize>, window, cx| {
+                let t = theme(cx).clone();
+                let rows = this.state.rows();
+                let caret = this.caret;
+                let active = this.active_rows();
+                // The gutter stays put by moving back as far as the list moved sideways.
+                let scrolled = -f32::from(this.scroll.0.borrow().base_handle.offset().x);
+                range
+                    .map(|i| {
+                        let is_active = active.as_ref().is_some_and(|r| r.contains(&i));
+                        let row = render_row(&rows[i], scrolled, is_active, &t);
+                        let Row::Line { text, .. } = &rows[i] else { return row };
+                        let selected = caret.row_range(i, text.len());
+                        let on_caret = focused && caret.head.row == i;
+                        if selected.is_none() && !on_caret {
+                            return row;
+                        }
+                        let line = shape(text, window);
+                        let gutter = f32::from(real(GUTTER, window));
+                        let at = |ix: usize| gutter + f32::from(line.x_for_index(ix));
+                        let band = selected.map(|r| {
+                            // A selection that runs on to the next row shows past the line's end.
+                            let end = at(r.end) + if caret.takes_newline(i) { f32::from(real(6., window)) } else { 0. };
+                            div()
+                                .absolute()
+                                .top_0()
+                                .h_full()
+                                .left(gpui::px(at(r.start)))
+                                .w(gpui::px((end - at(r.start)).max(0.)))
+                                .bg(t.selection)
+                        });
+                        let bar = (on_caret && at(caret.head.col) >= scrolled + gutter).then(|| {
+                            div()
+                                .absolute()
+                                .top(px(2.))
+                                .h(px(ROW_HEIGHT - 4.))
+                                .left(gpui::px(at(caret.head.col)))
+                                .w(gpui::px(1.5))
+                                .bg(t.accent)
+                        });
+                        // The band goes under the row (its gutter covers it when scrolled), the caret over it.
+                        div().relative().children(band).child(row).children(bar).into_any_element()
+                    })
+                    .collect()
+            }),
+        )
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .with_width_from_item(Some(self.state.widest()))
         .track_scroll(&self.scroll)
         .flex_1();
-        div()
+
+        let text_area = div()
             .id("file-diff-text")
             .relative()
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .cursor_text()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -272,9 +291,37 @@ impl FileDiffView {
                     cx.notify();
                 }),
             )
-            .child(list)
-            .child(scrollbar::vertical("file-diff-bar", self.scroll.clone()))
-            .child(scrollbar::scrollbar("file-diff-hbar", self.scroll.clone(), gpui::Axis::Horizontal))
+            .child(list);
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(div().flex().flex_1().min_h_0().child(text_area).child(overview_bar(
+                "file-diff-overview",
+                self.scroll.clone(),
+                total,
+                marks,
+                active_range,
+            )))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .h(px(HBAR_HEIGHT))
+                    .child(div().flex_1().min_w_0().child(horizontal_bar("file-diff-hbar", self.scroll.clone())))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(OVERVIEW_WIDTH))
+                            .h_full()
+                            .bg(t.panel)
+                            .border_t_1()
+                            .border_l_1()
+                            .border_color(t.border_variant),
+                    ),
+            )
             .into_any_element()
     }
 

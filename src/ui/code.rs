@@ -63,6 +63,26 @@ pub fn styles(tokens: &[(Range<usize>, Token)], syntax: &Syntax) -> Vec<(Range<u
     tokens.iter().map(|(r, t)| (r.clone(), syntax.style(*t))).collect()
 }
 
+/// Syntax tokens merged with intra-line word-diff highlight spans (non-overlapping).
+pub fn diff_styles(
+    tokens: &[(Range<usize>, Token)],
+    word_diffs: &[Range<usize>],
+    len: usize,
+    syntax: &Syntax,
+    word_bg: gpui::Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    kynex_core::git::merge_spans(tokens, word_diffs, len)
+        .into_iter()
+        .map(|(range, tok, highlighted)| {
+            let mut style = tok.map(|t| syntax.style(t)).unwrap_or_default();
+            if highlighted {
+                style.background_color = Some(word_bg);
+            }
+            (range, style)
+        })
+        .collect()
+}
+
 /// `code` highlighted as `lang` (no styles for an unknown language).
 pub fn highlighted(lang: Option<Lang>, code: &str, syntax: &Syntax) -> Vec<(Range<usize>, HighlightStyle)> {
     lang.map(|l| styles(&tokens(l, code), syntax)).unwrap_or_default()
