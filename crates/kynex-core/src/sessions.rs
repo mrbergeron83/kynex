@@ -327,7 +327,7 @@ fn read_claude_names(path: &Path) -> Option<ClaudeNames> {
 /// Parses an ISO-8601 / RFC-3339 timestamp string into `SystemTime`.
 pub fn parse_iso_time(s: &str) -> Option<SystemTime> {
     let ts: jiff::Timestamp = s.trim().parse().ok()?;
-    Some(SystemTime::from(ts))
+    SystemTime::try_from(ts).ok()
 }
 
 /// Extracts the first non-empty user message text from a Claude Code `.jsonl` line.
