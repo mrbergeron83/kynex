@@ -217,6 +217,7 @@ impl ClaudePane {
         self.expanded.retain(|(k, _)| *k != key);
         self.open_runs.retain(|(k, _)| *k != key);
         self.set_composer(point.text.clone(), cx);
+        self.sync_tasks(cx);
         cx.notify();
     }
 

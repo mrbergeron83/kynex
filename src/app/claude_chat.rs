@@ -37,6 +37,7 @@ pub(super) struct LiveClaudeChat {
     pub view: ChatView,
     pub state: AgentState,
     pub detail: String,
+    pub has_tasks: bool,
 }
 
 /// The pane a [`LiveClaudeChat`] draws in.
@@ -263,6 +264,7 @@ impl KynexApp {
                 view: view.clone(),
                 state: AgentState::Idle,
                 detail: String::new(),
+                has_tasks: false,
             },
         );
         self.pane_claude.insert(pane, agent_id);
@@ -536,6 +538,12 @@ impl KynexApp {
                 self.open_settings_on(section, cx);
             }
             ClaudeChatEvent::TaskEnded(notice) => self.claude_task_ended(agent_id, notice),
+            ClaudeChatEvent::TasksChanged(has_tasks) => {
+                if let Some(chat) = self.claude_chats.get_mut(&agent_id) {
+                    chat.has_tasks = *has_tasks;
+                    self.sync_awake();
+                }
+            }
             ClaudeChatEvent::LimitsReported(limits) => self.limits_reported(limits.clone(), cx),
             ClaudeChatEvent::NoTools(model) => {
                 if self.saved.openrouter.mark_no_tools(model) {

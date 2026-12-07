@@ -7,6 +7,7 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Keep awake (`WhileWorking`) now also holds off idle sleep while an agent is waiting on you (`NeedsYou`) or running background tasks (#561).
 - Project settings saves (`workspaces.json`, `groups.json`, etc.): serialize per-file writes with unique temp filenames, retry transient Windows rename locks, and coalesce overlapping background workspace saves to prevent intermittent "Couldn't save" errors (#559).
 
 ## [0.0.43] - 2026-12-06
