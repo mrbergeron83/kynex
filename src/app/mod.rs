@@ -105,6 +105,10 @@ pub struct KynexApp {
     worktrees: HashMap<PathBuf, Entity<Worktrees>>,
     /// Each project's saved workspaces (selection, sessions, order, layouts), read on first use.
     workspaces: HashMap<PathBuf, kynex_core::workspace::Workspaces>,
+    /// Projects with a `workspaces.json` background save currently in flight.
+    workspaces_saving: HashSet<PathBuf>,
+    /// Projects whose `workspaces.json` changed while a save was already running.
+    workspaces_dirty: HashSet<PathBuf>,
     workspace_ui: workspace_new::WorkspaceUi,
     /// Which drifted workspaces were warned about (`workspace_binding.rs`).
     binding: workspace_binding::Binding,
@@ -371,6 +375,8 @@ impl KynexApp {
             want_git_pane: None,
             worktrees: HashMap::new(),
             workspaces: HashMap::new(),
+            workspaces_saving: HashSet::new(),
+            workspaces_dirty: HashSet::new(),
             workspace_ui: Default::default(),
             binding: Default::default(),
             removed_ui: Default::default(),
