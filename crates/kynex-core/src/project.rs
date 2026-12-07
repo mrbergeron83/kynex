@@ -11,7 +11,12 @@
 //!     worktrees.json      where new worktrees go, if not the app-wide folder
 //! ```
 
+use std::collections::HashMap;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -75,21 +80,71 @@ pub(crate) fn save<T: Serialize>(project: &Path, file: &str, value: &T) -> Resul
         write_json(&info, &ProjectInfo { path: project.to_path_buf() })?;
     }
     let path = dir.join(file);
+    let lock = path_lock(&path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(text) = std::fs::read_to_string(&path)
         && let crate::migrate::Loaded::Newer { found } = crate::migrate::migrate(&text)
     {
         return Err(format!("{} was saved by a newer Kynex (format v{found}); not overwriting it", path.display()));
     }
-    write_json(&path, value)
+    write_json_locked(&path, value)
 }
 
-/// Atomic JSON write via temp file + rename.
+/// Atomic JSON write via a unique temp file + rename, serialized per target path and
+/// retried briefly on transient OS file locks (e.g. Windows Defender or Search Indexer).
 pub(crate) fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    let lock = path_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    write_json_locked(path, value)
+}
+
+fn path_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let table = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = table.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(normalize(path)).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
+
+fn write_json_locked<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let s = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, s)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "data.json".into());
+    let tmp = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, s).map_err(|e| format!("Couldn't save {}: {e}", path.display()))?;
+    if let Err(e) = rename_with_retry(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("Couldn't save {}: {e}", path.display()));
+    }
+    Ok(())
+}
+
+/// Renames `from` over `to`, retrying briefly when another process or AV scanner holds a transient lock.
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    const BACKOFF_MS: [u64; 6] = [10, 20, 40, 80, 160, 320];
+    let mut attempt = 0;
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if attempt < BACKOFF_MS.len() && is_transient_lock(&e) => {
+                std::thread::sleep(Duration::from_millis(BACKOFF_MS[attempt]));
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn is_transient_lock(err: &std::io::Error) -> bool {
+    if err.kind() == ErrorKind::PermissionDenied {
+        return true;
+    }
+    // Windows ERROR_ACCESS_DENIED (5) and ERROR_SHARING_VIOLATION (32).
+    #[cfg(windows)]
+    if matches!(err.raw_os_error(), Some(5 | 32)) {
+        return true;
+    }
+    false
 }
 
 /// The project colour names supported by the theme palette.
@@ -181,5 +236,37 @@ mod tests {
         let w = WorktreeSettings { root: Some(PathBuf::from("../trees")) };
         let back: WorktreeSettings = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
         assert_eq!(back, w);
+    }
+
+    #[test]
+    fn concurrent_writes_to_same_file_never_collide() {
+        let dir = std::env::temp_dir().join(format!("kynex-write-json-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("workspaces.json");
+
+        std::thread::scope(|s| {
+            for t in 0..8u32 {
+                let target = target.clone();
+                s.spawn(move || {
+                    for i in 0..25u32 {
+                        let val = Appearance { colour: Colour::Named(format!("t{t}-{i}")) };
+                        write_json(&target, &val).unwrap();
+                    }
+                });
+            }
+        });
+
+        // Final file is valid JSON and no temp files remain.
+        let text = std::fs::read_to_string(&target).unwrap();
+        let parsed: Appearance = serde_json::from_str(&text).unwrap();
+        assert!(matches!(parsed.colour, Colour::Named(_)));
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

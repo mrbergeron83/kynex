@@ -37,14 +37,25 @@ impl KynexApp {
     pub(super) fn save_workspaces(&mut self, project: &Path, cx: &mut Context<Self>) {
         let Some(workspaces) = self.workspaces.get(project).cloned() else { return };
         let project = project.to_path_buf();
+        if !self.workspaces_saving.insert(project.clone()) {
+            // A save for this project is already running; coalesce into one follow-up save.
+            self.workspaces_dirty.insert(project);
+            return;
+        }
         cx.spawn(async move |this, cx| {
-            if let Err(e) = cx.background_spawn(async move { workspaces.save(&project) }).await {
-                this.update(cx, |this, cx| {
+            let p = project.clone();
+            let result = cx.background_spawn(async move { workspaces.save(&p) }).await;
+            this.update(cx, |this, cx| {
+                this.workspaces_saving.remove(&project);
+                if let Err(e) = result {
                     this.toast(Toast::error(e));
                     cx.notify();
-                })
-                .ok();
-            }
+                }
+                if this.workspaces_dirty.remove(&project) {
+                    this.save_workspaces(&project, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }

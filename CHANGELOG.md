@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Project settings saves (`workspaces.json`, `groups.json`, etc.): serialize per-file writes with unique temp filenames, retry transient Windows rename locks, and coalesce overlapping background workspace saves to prevent intermittent "Couldn't save" errors (#559).
+
 ## [0.0.43] - 2026-12-06
 
 ### Changed
