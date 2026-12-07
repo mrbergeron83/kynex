@@ -10,11 +10,13 @@ pub(crate) mod branch;
 pub mod cleanup;
 pub(crate) mod diff;
 pub mod github;
+pub(crate) mod hunk;
 pub(crate) mod log;
 pub mod native;
 mod ops;
 pub(crate) mod status;
 pub(crate) mod tree;
+pub(crate) mod word_diff;
 pub(crate) mod worktree;
 
 use std::ffi::{OsStr, OsString};
@@ -33,10 +35,12 @@ pub use diff::{
     DiffLine, DiffSide, FileDiff, Hunk, LineKind, change_starts, commit_diff, compare_diff, diff_stat, file_diff,
     file_stats, plain_file_diff, whole_file_diff, whole_file_diff_side,
 };
+pub use hunk::{ChangeBlock, ChangeKind, compact_diff, extract_change_blocks};
 pub use log::{Commit, CommitDetail, HISTORY_PAGE, Ref, RefKind, commit_detail, log, more_history};
 pub use ops::{Sync, commit, discard, last_message, stage, stage_all, sync, unstage, unstage_all};
 pub use status::{Change, FileStatus, Head, Status, find_file, status};
 pub use tree::{Staged, Target, TreeFile, TreeRow, TreeStatus, files_of, stage_paths, tree_files, tree_rows};
+pub use word_diff::{compute_hunk_word_diffs, merge_spans};
 pub use worktree::{
     Worktree, add_worktree, add_worktree_from, adds_worktree, default_worktree_path, fill_worktrees, list_worktrees,
     list_worktrees_quick, prune_worktrees, remove_worktree, works_in, worktree_in,

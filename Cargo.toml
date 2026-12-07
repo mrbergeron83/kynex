@@ -16,6 +16,7 @@ gpui = { package = "gpui-pre", version = "=0.3.10" }
 # `NoopTextSystem`, so every glyph is dropped. Forward it from the platform
 # crate, which owns `MacPlatform`.
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.10", features = ["font-kit"] }
+imara-diff = "0.2"
 image = "0.25.10"
 # Reading git state in-process (worktrees, status, ahead/behind): no `git` process to start. Writes stay on the CLI.
 gix = { version = "0.91", default-features = false, features = ["status", "revision", "sha1"] }

@@ -91,7 +91,7 @@ const MONTHS: [&str; 12] = [
 /// The local calendar day of a file time.
 pub fn local_day(t: SystemTime) -> Day {
     match jiff::Timestamp::try_from(t) {
-        Ok(ts) => ts.to_zoned(jiff::tz::TimeZone::system()).date(),
+        Ok(ts) => ts.to_zoned_datetime(jiff::tz::TimeZone::system()).date(),
         // Out of range (a file time far off): count it as today.
         Err(_) => today(),
     }
@@ -99,7 +99,7 @@ pub fn local_day(t: SystemTime) -> Day {
 
 /// Today, locally.
 pub fn today() -> Day {
-    jiff::Zoned::now().date()
+    jiff::ZonedDateTime::now().date()
 }
 
 /// `items` (newest first, each with the day it was last active) under their

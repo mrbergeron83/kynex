@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Git diff viewer: Histogram diffs with Zed-style intra-line word-diff highlights, an always-visible colour-coded overview scrollbar showing added and removed regions with click-to-jump and active-change markers, a clearly visible horizontal scrollbar, clearer Prev / Next navigation, and a Full / Changes-only toggle in the file diff modal.
+
 ## [0.0.42] - 2026-11-24
 
 ### Changed

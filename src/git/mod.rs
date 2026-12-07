@@ -21,6 +21,7 @@ mod branches;
 pub(crate) mod changes;
 pub(crate) mod diff_view;
 mod history;
+pub(crate) mod overview_bar;
 mod parts;
 mod top_bar;
 

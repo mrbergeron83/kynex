@@ -53,7 +53,7 @@ pub fn file_diff(root: &Path, path: &str, staged: bool, untracked: bool) -> Resu
             std::fs::read(root.join(path)).map_err(|e| format!("Couldn't read {path}: {e}"))?,
         ));
     }
-    let mut args = vec!["diff", "--no-ext-diff", "-M"];
+    let mut args = vec!["diff", "--no-ext-diff", "--histogram", "-M"];
     if staged {
         args.push("--cached");
     }
@@ -64,13 +64,14 @@ pub fn file_diff(root: &Path, path: &str, staged: bool, untracked: bool) -> Resu
 
 /// What a commit changed, against its first parent.
 pub fn commit_diff(root: &Path, sha: &str) -> Result<Vec<FileDiff>, String> {
-    git(root, &["show", "--format=", "--no-ext-diff", "-M", "--diff-merges=first-parent", sha]).map(|s| parse(&s))
+    git(root, &["show", "--format=", "--no-ext-diff", "--histogram", "-M", "--diff-merges=first-parent", sha])
+        .map(|s| parse(&s))
 }
 
 /// What `branch` changed since it left `base` (`git diff base...branch`), the
 /// way its pull request shows it.
 pub fn compare_diff(root: &Path, base: &str, branch: &str) -> Result<Vec<FileDiff>, String> {
-    git(root, &["diff", "--no-ext-diff", "-M", &format!("{base}...{branch}"), "--"]).map(|s| parse(&s))
+    git(root, &["diff", "--no-ext-diff", "--histogram", "-M", &format!("{base}...{branch}"), "--"]).map(|s| parse(&s))
 }
 
 /// Lines `(added, removed)` in the working tree against HEAD, staged or not,
@@ -168,7 +169,7 @@ pub fn whole_file_diff_side(root: &Path, path: &str, untracked: bool, side: Diff
         DiffSide::Staged => args.push("--cached"),
         DiffSide::Unstaged => {}
     }
-    args.extend(["--no-ext-diff", "-M", "--unified=1000000", "--", path]);
+    args.extend(["--no-ext-diff", "--histogram", "-M", "--unified=1000000", "--", path]);
     let text = git(root, &args).unwrap_or_default();
     if let Some(d) = parse(&text).into_iter().next() {
         return Ok(d);
