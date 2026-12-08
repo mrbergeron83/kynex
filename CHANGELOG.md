@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.44] - 2026-12-08
+
 ### Added
 
 - Claude chat: when Auto mode blocks a tool call without asking, Kynex now prompts you to add the extracted allow rule(s) (including prefix rules for long, piped, or multi-line `PowerShell`/`Bash` commands and `WebFetch` domains) to the project's permissions and retry (#563).
@@ -1130,7 +1132,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.43...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.44...HEAD
+[0.0.44]: https://github.com/mrbergeron83/kynex/compare/v0.0.43...v0.0.44
 [0.0.43]: https://github.com/mrbergeron83/kynex/compare/v0.0.42...v0.0.43
 [0.0.42]: https://github.com/mrbergeron83/kynex/compare/v0.0.41...v0.0.42
 [0.0.41]: https://github.com/mrbergeron83/kynex/compare/v0.0.40...v0.0.41
