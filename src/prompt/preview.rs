@@ -66,15 +66,24 @@ pub(super) fn session_label(suggestions: &Value) -> Option<String> {
     })
 }
 
-/// `Bash(npm test:*)` reads as "`npm test:*` commands", `WebFetch(domain:x)` as "fetches from x".
-pub(super) fn rules_label(rules: &[String]) -> String {
+/// `Bash(npm test:*)` reads as "`npm test:*` commands", `WebFetch(domain:x)` as "fetches from x",
+/// `mcp__playwright-edge` as "all Edge actions".
+pub fn rules_label(rules: &[String]) -> String {
     let words: Vec<String> = rules
         .iter()
-        .map(|r| match r.split_once('(').and_then(|(t, c)| Some((t, c.strip_suffix(')')?))) {
-            Some(("Bash" | "PowerShell", c)) => format!("`{c}` commands"),
-            Some(("WebFetch", c)) => format!("fetches from {}", c.trim_start_matches("domain:")),
-            Some((t, c)) => format!("{t} in {c}"),
-            None => r.clone(),
+        .map(|r| {
+            if mcp::split(r).is_some() {
+                mcp::describe(r, &Value::Null).map_or_else(|| r.clone(), |(l, _)| l)
+            } else if let Some(server) = r.strip_prefix("mcp__") {
+                format!("all {} actions", mcp::server_label(server))
+            } else {
+                match r.split_once('(').and_then(|(t, c)| Some((t, c.strip_suffix(')')?))) {
+                    Some(("Bash" | "PowerShell", c)) => format!("`{c}` commands"),
+                    Some(("WebFetch", c)) => format!("fetches from {}", c.trim_start_matches("domain:")),
+                    Some((t, c)) => format!("{t} in {c}"),
+                    None => r.clone(),
+                }
+            }
         })
         .collect();
     words.join(", ")

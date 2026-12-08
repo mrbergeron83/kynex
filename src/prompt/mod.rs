@@ -29,8 +29,8 @@ use crate::markdown;
 use crate::theme::{Palette, mono, theme};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::{Icon, icon, scrollbar};
-pub use preview::{diff_stat, preview, title};
-use preview::{rules_label, session_label};
+use preview::session_label;
+pub use preview::{diff_stat, preview, rules_label, title};
 
 actions!(prompt, [SelectPrev, SelectNext, Confirm, Cancel, Tab, NextTab, PrevTab]);
 
@@ -54,7 +54,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// One pending `can_use_tool` request.
+/// One pending `can_use_tool` request (or an auto-mode refusal offering to add allow rules).
 #[derive(Clone)]
 pub struct Request {
     pub id: String,
@@ -64,6 +64,9 @@ pub struct Request {
     pub description: String,
     /// Why the CLI asked (empty if it didn't say); shown under the title.
     pub why: String,
+    /// Non-empty when auto mode blocked the call without asking and Kynex offers
+    /// to add these rule(s) to project permissions and retry.
+    pub auto_denied_rules: Vec<String>,
     pub kind: Kind,
 }
 
@@ -153,6 +156,27 @@ impl PromptView {
                 if req.input["worktree"] == true {
                     choices.push(("Start in a new worktree".to_string(), Answer::Session));
                 }
+                choices
+            }
+            _ if !req.auto_denied_rules.is_empty() => {
+                let mut choices = Vec::new();
+                // A compound command needing several rules gets a one-click "add all" choice first.
+                if req.auto_denied_rules.len() > 1 && mcp::split(&req.tool).is_none() {
+                    choices.push((
+                        format!("Yes, add {} to project permissions and retry", rules_label(&req.auto_denied_rules)),
+                        Answer::AllowRules(req.auto_denied_rules.clone()),
+                    ));
+                }
+                for rule in &req.auto_denied_rules {
+                    choices.push((
+                        format!(
+                            "Yes, add {} to project permissions and retry",
+                            rules_label(std::slice::from_ref(rule))
+                        ),
+                        Answer::AllowRules(vec![rule.clone()]),
+                    ));
+                }
+                choices.push(("No (esc)".to_string(), Answer::Deny(String::new())));
                 choices
             }
             _ => {
@@ -377,7 +401,8 @@ impl PromptView {
         let max_h = window.viewport_size().height * 0.35;
         let desc_max_h = window.viewport_size().height * 0.15;
         let cmd = self.req.input["command"].as_str().unwrap_or("");
-        let dup_cmd = self.req.tool == "Bash" && self.req.description.trim() == cmd.trim();
+        let dup_cmd =
+            matches!(self.req.tool.as_str(), "Bash" | "PowerShell") && self.req.description.trim() == cmd.trim();
         let show_desc = !self.req.description.is_empty()
             && !dup_cmd
             && !matches!(self.req.tool.as_str(), "Write" | "Edit" | "MultiEdit" | "Read");

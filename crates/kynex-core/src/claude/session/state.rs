@@ -90,7 +90,8 @@ impl Session {
         {
             return answer;
         }
-        let answer = self.items.iter().any(|i| matches!(i, Item::Permission { state: PermState::Pending, .. }));
+        let answer = !self.auto_denials.is_empty()
+            || self.items.iter().any(|i| matches!(i, Item::Permission { state: PermState::Pending, .. }));
         self.waiting_cache.set(Some((key.0, key.1, answer)));
         answer
     }

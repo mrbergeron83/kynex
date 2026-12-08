@@ -57,7 +57,7 @@ impl Session {
                 }),
                 PermState::Denied(format!("denied: {}", feedback.trim())),
             ),
-            Answer::Once => {
+            Answer::Once | Answer::AllowRules(_) => {
                 (json!({ "behavior": "allow", "updatedInput": input }), PermState::Allowed("allowed".into()))
             }
             Answer::Session | Answer::Project => {
@@ -125,5 +125,22 @@ impl Session {
             self.set_mode(if default == project::Mode::Plan { project::Mode::Auto } else { default });
         }
         rules
+    }
+
+    /// Removes and returns the pending auto-mode denial prompt with `id`.
+    pub fn dismiss_auto_denial(&mut self, id: &str) -> Option<AutoDenial> {
+        let pos = self.auto_denials.iter().position(|d| d.id == id)?;
+        self.perm_gen += 1;
+        Some(self.auto_denials.remove(pos))
+    }
+
+    /// Removes any pending auto-mode denial prompt for `call_ix` (e.g. when
+    /// allowed from the transcript row's inline button).
+    pub fn dismiss_auto_denial_for_call(&mut self, call_ix: usize) {
+        let before = self.auto_denials.len();
+        self.auto_denials.retain(|d| d.call_ix != call_ix);
+        if self.auto_denials.len() != before {
+            self.perm_gen += 1;
+        }
     }
 }

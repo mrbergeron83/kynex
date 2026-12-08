@@ -45,6 +45,33 @@ impl ClaudePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(denial) = self.session_for(key).and_then(|s| s.dismiss_auto_denial(&request_id)) {
+            self.prompt = None;
+            match answer {
+                session::Answer::AllowRules(rules) if !rules.is_empty() => {
+                    let label = crate::prompt::rules_label(&rules);
+                    self.allow_refused_rules(key, (denial.call_ix, None), rules, label, comment, cx);
+                }
+                session::Answer::Deny(feedback) if !feedback.trim().is_empty() => {
+                    let text = feedback.trim().to_string();
+                    let model = self.active_model();
+                    if let Some(s) = self.session_for(key) {
+                        if s.busy {
+                            s.queue.push(text, Vec::new());
+                        } else {
+                            s.use_model(model);
+                            s.send(text, Vec::new());
+                        }
+                    }
+                    self.follow_tail(cx);
+                }
+                _ => {}
+            }
+            self.composer.read(cx).focus_handle(cx).focus(window, cx);
+            self.sync(cx);
+            cx.notify();
+            return;
+        }
         let mut rules = Vec::new();
         if let Some(s) = self.session_for(key) {
             let ix =
@@ -65,9 +92,12 @@ impl ClaudePane {
         // `waiting()` is cached, so the usual answer, nothing pending, costs no scan.
         let s = &self.session;
         let pending = s.waiting().then_some(s).and_then(|s| {
-            let mut it = s.items.iter().filter_map(|i| request_for(s, i));
-            let first = it.next()?;
-            Some((s.uid, first, it.count()))
+            let mut perms = s.items.iter().filter_map(|i| request_for(s, i));
+            if let Some(first) = perms.next() {
+                return Some((s.uid, first, perms.count() + s.auto_denials.len()));
+            }
+            let first = s.auto_denials.first().map(|d| request_for_auto_denial(s, d))?;
+            Some((s.uid, first, s.auto_denials.len().saturating_sub(1)))
         });
         let Some((key, req, queued)) = pending else {
             // Gone unanswered (the CLI dropped it, the process ended): the keyboard
@@ -109,9 +139,29 @@ fn request_for(s: &session::Session, item: &Item) -> Option<Request> {
                 suggestions: suggestions.clone(),
                 description: description.clone(),
                 why: why.clone(),
+                auto_denied_rules: Vec::new(),
                 kind: s.kind,
             })
         }
         _ => None,
+    }
+}
+
+/// The prompt for a call auto mode blocked without asking.
+fn request_for_auto_denial(s: &session::Session, d: &session::AutoDenial) -> Request {
+    let why = if d.reason.is_empty() {
+        "Auto mode blocked this without asking.".into()
+    } else {
+        format!("Auto mode blocked this without asking: {}", d.reason)
+    };
+    Request {
+        id: d.id.clone(),
+        tool: d.tool.clone(),
+        input: d.input.clone(),
+        suggestions: serde_json::Value::Null,
+        description: d.input["description"].as_str().unwrap_or("").into(),
+        why,
+        auto_denied_rules: d.rules.clone(),
+        kind: s.kind,
     }
 }

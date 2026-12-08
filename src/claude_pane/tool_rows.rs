@@ -305,7 +305,7 @@ impl ClaudePane {
                 .tooltip(Tooltip::with_meta("Always allow in this project, and have Claude try again", rule.clone()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.allow_refused(key, (ix, row), rule.clone(), label.clone(), cx);
+                    this.allow_refused_rules(key, (ix, Some(row)), vec![rule.clone()], label.clone(), "", cx);
                 }))
         });
         line.child(icon(Icon::Shield, t.warning).size_3())
@@ -314,20 +314,22 @@ impl ClaudePane {
             .into_any_element()
     }
 
-    /// Saves `rule` in the session's project, brings this session up to it, and
-    /// asks Claude to try the refused call again.
-    fn allow_refused(
+    /// Saves `rules` in the session's project, brings this session up to them,
+    /// clears any matching auto-denied prompt, and asks Claude to try the
+    /// refused call again (with an optional comment).
+    pub(super) fn allow_refused_rules(
         &mut self,
         key: Key,
-        (ix, row): (usize, usize),
-        rule: String,
+        (ix, row): (usize, Option<usize>),
+        rules: Vec<String>,
         label: String,
+        comment: &str,
         cx: &mut Context<Self>,
     ) {
         // A session in a workspace allows its project's rules, not its folder's own.
         let cwd = self.session.settings_folder().to_path_buf();
         let mut perms = Permissions::load(&cwd);
-        if perms.allow([rule]) {
+        if perms.allow(rules) {
             if let Err(e) = perms.save(&cwd) {
                 self.toast(Toast::error(e), cx);
                 return;
@@ -338,8 +340,16 @@ impl ClaudePane {
             cx.emit(ClaudeChatEvent::ProjectSettingsChanged(cwd));
         }
         self.unblocked.insert((key, ix), label.clone());
+        if let Some(s) = self.session_for(key) {
+            s.dismiss_auto_denial_for_call(ix);
+        }
         let model = self.active_model();
-        let text = format!("I've allowed {label} in this project. Try that again.");
+        let comment = comment.trim();
+        let text = if comment.is_empty() {
+            format!("I've allowed {label} in this project. Try that again.")
+        } else {
+            format!("I've allowed {label} in this project. Try that again. {comment}")
+        };
         if let Some(s) = self.session_for(key) {
             if s.busy {
                 s.queue.push(text, Vec::new());
@@ -348,8 +358,15 @@ impl ClaudePane {
                 s.send(text, Vec::new());
             }
         }
-        self.remeasure_row(key, row);
+        if let Some(row) = row {
+            self.remeasure_row(key, row);
+        } else if let Some(th) = self.thread_of(key)
+            && let Some(r) = kynex_core::claude::transcript::row_of(&th.rows, ix)
+        {
+            self.remeasure_row(key, r);
+        }
         self.follow_tail(cx);
+        self.sync(cx);
         cx.notify();
     }
 }
@@ -369,9 +386,11 @@ fn rule_label(tool: &str, rule: &str) -> String {
             let server = rule.trim_start_matches("mcp__");
             format!("all {} actions", mcp::server_label(server))
         }
-        None => {
-            rule.split_once('(').map_or_else(|| rule.to_string(), |(_, c)| format!("`{}`", c.trim_end_matches(')')))
-        }
+        None => match rule.split_once('(').and_then(|(t, c)| Some((t, c.strip_suffix(')')?))) {
+            Some(("WebFetch", c)) => format!("fetches from {}", c.trim_start_matches("domain:")),
+            Some((_, c)) => format!("`{c}`"),
+            None => rule.to_string(),
+        },
     }
 }
 
