@@ -553,3 +553,38 @@ fn a_top_level_error_shows() {
         s.items.iter().filter_map(|i| if let Item::Error(e) = i { Some(e.as_str()) } else { None }).collect();
     assert_eq!(errors, ["Overloaded", "bad line", "plain"]);
 }
+
+#[test]
+fn auto_mode_refusal_queues_a_prompt_and_sets_waiting() {
+    let mut s = Session::new(Kind::Code, std::env::temp_dir());
+    let call = |id: &str, cmd: &str| {
+        json!({ "type": "assistant", "message": { "content": [{ "type": "tool_use", "id": id,
+            "name": "PowerShell", "input": { "command": cmd } }] } })
+    };
+    let denied = |id: &str| {
+        json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "is_error": true,
+            "content": "Permission for this action was denied by the Claude Code auto mode classifier. Reason: [Destructive or Unwanted Actions]." }] } })
+    };
+    s.handle(call("t1", "az containerapp update -n app -g rg --min-replicas 1"));
+    s.handle(denied("t1"));
+    assert!(s.waiting());
+    assert_eq!(s.auto_denials.len(), 1);
+    assert_eq!(s.auto_denials[0].rules, ["PowerShell(az containerapp update *)"]);
+    assert_eq!(s.auto_denials[0].reason, "Destructive or Unwanted Actions");
+
+    // A second blocked call needing the same rule doesn't duplicate the prompt.
+    s.handle(call("t2", "az containerapp update -n other -g rg --min-replicas 2"));
+    s.handle(denied("t2"));
+    assert_eq!(s.auto_denials.len(), 1);
+
+    // Dismissing clears waiting().
+    let id = s.auto_denials[0].id.clone();
+    assert!(s.dismiss_auto_denial(&id).is_some());
+    assert!(!s.waiting());
+
+    // Plain chat sessions don't queue project permission prompts.
+    let mut chat = Session::new(Kind::Chat, std::env::temp_dir());
+    chat.handle(call("t3", "az containerapp update -n app"));
+    chat.handle(denied("t3"));
+    assert!(!chat.waiting());
+}

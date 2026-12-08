@@ -249,6 +249,19 @@ pub enum PermState {
     Denied(String),
 }
 
+/// A tool call auto mode's safety classifier refused without asking; Kynex
+/// prompts the user to add its allow rule(s) to the project's permissions and retry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AutoDenial {
+    pub id: String,
+    /// Index of the refused `Item::ToolUse` in [`Session::items`].
+    pub call_ix: usize,
+    pub tool: String,
+    pub input: Value,
+    pub reason: String,
+    pub rules: Vec<String>,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Answer {
     Once,
@@ -256,6 +269,8 @@ pub enum Answer {
     Session,
     /// Allow, and save the rule in the project's Kynex settings.
     Project,
+    /// Add these allow rules to the project's Kynex settings and retry a call auto mode blocked.
+    AllowRules(Vec<String>),
     /// Allow every tool of this MCP server until this process ends.
     Server,
     /// Approve a plan (`ExitPlanMode`) and build it in this mode.
@@ -319,6 +334,8 @@ pub struct Session {
     /// Who answers it; see [`Self::set_provider`].
     provider: crate::provider::Launch,
     pub items: Vec<Item>,
+    /// Calls auto mode refused without asking, waiting for the user to allow or dismiss.
+    pub auto_denials: Vec<AutoDenial>,
     pub session_id: Option<String>,
     pub busy: bool,
     /// A turn ended and the user hasn't looked at it yet; the UI clears it.
@@ -477,6 +494,7 @@ impl Session {
             own_model: None,
             provider: Default::default(),
             items: Vec::new(),
+            auto_denials: Vec::new(),
             session_id: None,
             busy: false,
             finished: false,

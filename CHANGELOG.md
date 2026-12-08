@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Claude chat: when Auto mode blocks a tool call without asking, Kynex now prompts you to add the extracted allow rule(s) (including prefix rules for long, piped, or multi-line `PowerShell`/`Bash` commands and `WebFetch` domains) to the project's permissions and retry (#563).
+
 ### Fixed
 
 - Keep awake (`WhileWorking`) now also holds off idle sleep while an agent is waiting on you (`NeedsYou`) or running background tasks (#561).

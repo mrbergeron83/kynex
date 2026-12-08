@@ -200,12 +200,11 @@ impl Session {
                             }
                             None => previews_in(&block["content"]),
                         };
-                        self.items.push(Item::ToolResult {
-                            id,
-                            content,
-                            images,
-                            is_error: block["is_error"].as_bool().unwrap_or(false),
-                        });
+                        let is_error = block["is_error"].as_bool().unwrap_or(false);
+                        if is_error && self.origin.is_none() && self.kind == Kind::Code {
+                            self.maybe_queue_auto_denial(&id, &content);
+                        }
+                        self.items.push(Item::ToolResult { id, content, images, is_error });
                     }
                 }
             }
@@ -331,6 +330,36 @@ impl Session {
                 _ => {}
             }
         }
+    }
+
+    /// If `content` is an auto-mode classifier refusal for tool call `id`,
+    /// queues an [`AutoDenial`] prompt so the user can add its allow rule(s)
+    /// to the project's permissions and retry.
+    fn maybe_queue_auto_denial(&mut self, id: &str, content: &str) {
+        if id.is_empty() {
+            return;
+        }
+        let Some(reason) = crate::claude::why::auto_denied(content) else { return };
+        let Some((call_ix, tool, raw_input)) = self.items.iter().enumerate().rev().find_map(|(ix, item)| match item {
+            Item::ToolUse { id: c, name, input, .. } if c == id => Some((ix, name.clone(), input.clone())),
+            _ => None,
+        }) else {
+            return;
+        };
+        let input: Value = serde_json::from_str(&raw_input).unwrap_or(Value::Null);
+        let rules = crate::claude::why::allow_rules(&tool, &input);
+        if rules.is_empty() || self.auto_denials.iter().any(|d| d.rules == rules) {
+            return;
+        }
+        self.auto_denials.push(AutoDenial {
+            id: format!("auto-denied-{call_ix}"),
+            call_ix,
+            tool,
+            input,
+            reason,
+            rules,
+        });
+        self.perm_gen += 1;
     }
 
     /// Call `id`'s result came: its time stops.

@@ -333,7 +333,7 @@ impl ClaudePane {
     /// a restart would also stop background tasks, so it waits for those too.
     fn restart_idle(&mut self) {
         let s = &mut self.session;
-        if s.stale && !s.busy && !s.has_tasks() {
+        if s.stale && !s.busy && !s.waiting() && !s.has_tasks() {
             s.kill();
         }
     }
@@ -472,6 +472,11 @@ impl ClaudePane {
         }
         let busy = self.session.busy;
         let ended = std::mem::replace(&mut self.was_busy, busy) && !busy;
+        if ended {
+            self.turn_ended(self.key());
+            self.restart_idle();
+            cx.emit(ClaudeChatEvent::TurnFinished);
+        }
         if self.session.waiting() {
             self.set_status(AgentState::NeedsYou, "Needs you", cx);
         } else if busy {
@@ -484,9 +489,6 @@ impl ClaudePane {
             } else {
                 self.set_status(AgentState::Idle, "Stopped", cx);
             }
-            self.turn_ended(self.key());
-            self.restart_idle();
-            cx.emit(ClaudeChatEvent::TurnFinished);
         } else if self.state != AgentState::Done {
             self.set_status(AgentState::Idle, "Ready", cx);
         }

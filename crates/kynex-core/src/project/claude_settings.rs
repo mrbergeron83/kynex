@@ -135,7 +135,7 @@ impl Mode {
         match self {
             Mode::Manual => "Ask before anything not covered by an allow rule",
             Mode::AcceptEdits => "Edit files without asking; ask for other tools",
-            Mode::Auto => "Approve safe actions automatically; ask about risky ones",
+            Mode::Auto => "Approve safe actions automatically; block risky ones and offer to allow them",
             Mode::Plan => "Research read-only, then propose a plan for you to approve",
             Mode::Bypass => "Skip every permission check: Claude runs anything without asking",
         }

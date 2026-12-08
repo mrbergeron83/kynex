@@ -211,6 +211,7 @@ impl Session {
         self.steered = false;
         self.late_steer = false;
         // Nobody is left to answer them.
+        self.auto_denials.clear();
         self.cancel_permissions(|_| true);
     }
 
