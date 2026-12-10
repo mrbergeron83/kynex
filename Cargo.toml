@@ -31,7 +31,7 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 kynex-core = { path = "crates/kynex-core" }
 # The control protocol's JSON schema (`knx api schema`); already in the tree through gpui.
 schemars = "1"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11"
 # Kynex's own CPU and memory, for the status footer: processes only.
