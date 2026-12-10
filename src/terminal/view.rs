@@ -235,6 +235,23 @@ impl TerminalView {
         self.start(cx);
     }
 
+    /// Terminates the running shell/CLI process tree immediately and cancels any in-flight start.
+    pub fn stop(&mut self) {
+        self.starts += 1;
+        self.starting = false;
+        self.pending.clear();
+        if let Some(t) = self.terminal.take() {
+            t.kill();
+        }
+    }
+
+    /// Terminates the running shell/CLI process tree immediately (without needing `&mut self`).
+    pub fn kill(&self) {
+        if let Some(t) = &self.terminal {
+            t.kill();
+        }
+    }
+
     /// Types `command` and runs it, restarting the shell first if it had exited.
     pub fn run(&mut self, command: &str, cx: &mut Context<Self>) {
         if self.exited() {

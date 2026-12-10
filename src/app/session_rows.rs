@@ -321,6 +321,21 @@ impl KynexApp {
                 this.switch_session(cwd2.clone(), open_id.clone(), window, cx);
                 cx.notify();
             }))
+            .when(!picking && !confirming, |row| {
+                row.when_some(open_match.map(|o| o.agent_id), |row, agent_id| {
+                    row.child(
+                        icon_button(("session-stop", n), Icon::Close, cx)
+                            .size(px(18.))
+                            .invisible()
+                            .group_hover("session-row", |s| s.visible())
+                            .tooltip(Tooltip::text("Stop live session"))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.stop_agent(agent_id, window, cx);
+                            })),
+                    )
+                })
+            })
             .when(!picking, |row| {
                 row.child(
                     delete
