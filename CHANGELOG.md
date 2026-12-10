@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Claude chat: unwrap Bash `NAME=$(...)` command substitutions, PowerShell `$var = (...)` subexpressions, and quoted assignments when extracting auto-mode allow rules, and suppress duplicate `Task failed` notices for foreground tool calls (#570).
+
 ## [0.0.44] - 2026-12-08
 
 ### Added

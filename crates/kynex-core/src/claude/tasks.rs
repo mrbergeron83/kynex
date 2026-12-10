@@ -4,7 +4,7 @@
 //! `task_notification`); session logs keep only the `<task-notification>`
 //! text it hands Claude when one ends, so a replay reads that instead.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -79,6 +79,9 @@ pub struct Tasks {
     pub running: Vec<Task>,
     /// Output files named by tool results before their task was reported, by tool call.
     outputs: HashMap<String, PathBuf>,
+    /// Task IDs reported as foreground (`is_backgrounded: false`), whose completion/failure
+    /// notifications duplicate the foreground tool row and shouldn't become `Item::Task` rows.
+    foreground: HashSet<String>,
 }
 
 impl Tasks {
@@ -89,8 +92,13 @@ impl Tasks {
         let tool_use_id = v["tool_use_id"].as_str().unwrap_or("").to_string();
         match v["subtype"].as_str()? {
             "task_started" => {
-                // A foreground agent is part of the turn; it only counts once sent to the background.
-                if v["is_backgrounded"] == false || self.running.iter().any(|t| t.id == id) {
+                // A foreground command/agent is part of the turn; it only counts once sent to the background.
+                if v["is_backgrounded"] == false {
+                    self.foreground.insert(id);
+                    return None;
+                }
+                self.foreground.remove(&id);
+                if self.running.iter().any(|t| t.id == id) {
                     return None;
                 }
                 let output_file = self.outputs.remove(&tool_use_id);
@@ -108,6 +116,9 @@ impl Tasks {
             }
             "task_updated" => {
                 let patch = &v["patch"];
+                if patch["is_backgrounded"] == true {
+                    self.foreground.remove(&id);
+                }
                 if let Some(t) = self.running.iter_mut().find(|t| t.id == id)
                     && let Some(d) = patch["description"].as_str()
                 {
@@ -123,13 +134,14 @@ impl Tasks {
             }
             "task_notification" => {
                 let status = Status::parse(v["status"].as_str().unwrap_or(""));
+                let was_foreground = self.foreground.remove(&id);
                 let task = self.running.iter().position(|t| t.id == id);
                 let task = if status == Status::Event {
                     task.map(|i| self.running[i].clone())
                 } else {
                     task.map(|i| self.running.remove(i))
                 };
-                if v["skip_transcript"] == true {
+                if was_foreground || v["is_backgrounded"] == false || v["skip_transcript"] == true {
                     return None;
                 }
                 let output_file = v["output_file"]
@@ -173,6 +185,7 @@ impl Tasks {
     pub fn clear(&mut self) {
         self.running.clear();
         self.outputs.clear();
+        self.foreground.clear();
     }
 }
 
@@ -271,6 +284,23 @@ mod tests {
         let mut tasks = Tasks::default();
         tasks.apply(&json!({ "subtype": "task_started", "task_id": "a1", "is_backgrounded": false }));
         assert!(tasks.running.is_empty());
+        // Failure/completion notifications for foreground tasks don't add a duplicate task row.
+        assert!(
+            tasks
+                .apply(&json!({ "subtype": "task_notification", "task_id": "a1", "status": "failed",
+                    "summary": "Close QEE items" }))
+                .is_none()
+        );
+        // A foreground task later promoted to background still reports when it finishes.
+        tasks.apply(&json!({ "subtype": "task_started", "task_id": "a3", "is_backgrounded": false }));
+        tasks.apply(&json!({ "subtype": "task_started", "task_id": "a3", "is_backgrounded": true }));
+        assert_eq!(tasks.running.len(), 1);
+        assert!(
+            tasks
+                .apply(&json!({ "subtype": "task_notification", "task_id": "a3", "status": "completed",
+                    "summary": "Promoted task done" }))
+                .is_some()
+        );
         tasks.apply(&json!({ "subtype": "task_started", "task_id": "a2", "task_type": "local_agent" }));
         tasks.apply(&json!({ "subtype": "task_progress", "task_id": "a2", "last_tool_name": "Grep" }));
         assert_eq!(tasks.running[0].last_tool.as_deref(), Some("Grep"));
