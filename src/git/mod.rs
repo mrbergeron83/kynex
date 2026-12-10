@@ -25,6 +25,7 @@ pub(crate) mod overview_bar;
 mod parts;
 mod top_bar;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -59,6 +60,34 @@ enum Selection {
     Compare(String),
 }
 
+/// How much of the repository to re-read after an operation finishes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RefreshKind {
+    /// Working tree / index only (`status`); `HEAD`, commits and branches didn't move.
+    StatusOnly,
+    /// `HEAD` or refs may have moved (`status`, `log`, `branches`).
+    Full,
+}
+
+impl RefreshKind {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Full, _) | (_, Self::Full) => Self::Full,
+            _ => Self::StatusOnly,
+        }
+    }
+}
+
+type OpFn = Box<dyn FnOnce(&Path) -> Result<(), String> + Send>;
+type ThenFn = Box<dyn FnOnce(&mut GitView, &mut Context<GitView>)>;
+
+struct QueuedOp {
+    label: &'static str,
+    refresh: RefreshKind,
+    op: OpFn,
+    then: ThenFn,
+}
+
 /// What the Git view asks of the app.
 pub enum GitEvent {
     /// Open this folder (a worktree) as a project tab.
@@ -87,8 +116,12 @@ pub struct GitView {
     selected: Option<Selection>,
     diff: DiffState,
     detail: Option<CommitDetail>,
-    /// An operation in flight ("Committing", "Pushing"…); the rest wait for it.
+    /// An operation in flight ("Committing", "Pushing"…); queued quick ops run next.
     busy: Option<SharedString>,
+    /// FIFO queue of quick local ops (stage/unstage/discard/delete) clicked while busy.
+    queued_ops: VecDeque<QueuedOp>,
+    /// Strongest refresh needed once the current burst of ops finishes.
+    pending_refresh: Option<RefreshKind>,
     /// Stops the operation in flight, for those that can be stopped (fetch / pull / push).
     cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     /// The last thing that went wrong, until dismissed.
@@ -117,7 +150,23 @@ pub struct GitView {
 }
 
 impl GitView {
+    #[allow(dead_code)]
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build_unloaded(root, false, cx);
+        view.refresh(cx);
+        view
+    }
+
+    /// A Git view the Git pane draws in parts: a commit or a compare picked in it asks for a
+    /// modal ([`GitEvent::ShowDetail`]) instead of showing beside the list.
+    /// Does not start its own status read (the hosting `GitPane` supplies `Status` via `apply_status`).
+    pub fn hosted(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let mut view = Self::build_unloaded(root, true, cx);
+        view.refresh_history_and_branches(cx);
+        view
+    }
+
+    fn build_unloaded(root: PathBuf, hosted: bool, cx: &mut Context<Self>) -> Self {
         let message = cx.new(|cx| {
             TextInput::new(cx).multiline().placeholder("Message (Enter to commit, Shift+Enter for a new line)")
         });
@@ -141,7 +190,7 @@ impl GitView {
             }
         })
         .detach();
-        let mut view = Self {
+        Self {
             root,
             status: None,
             commits: Vec::new(),
@@ -154,6 +203,8 @@ impl GitView {
             diff: DiffState::default(),
             detail: None,
             busy: None,
+            queued_ops: VecDeque::new(),
+            pending_refresh: None,
             cancel: None,
             error: None,
             polling: false,
@@ -169,19 +220,11 @@ impl GitView {
             show_pending: None,
             branch_tab: branches::BranchTab::default(),
             name_input,
-            hosted: false,
-        };
-        view.refresh(cx);
-        view
+            hosted,
+        }
     }
 
-    /// A Git view the Git pane draws in parts: a commit or a compare picked in it asks for a
-    /// modal ([`GitEvent::ShowDetail`]) instead of showing beside the list.
-    pub fn hosted(root: PathBuf, cx: &mut Context<Self>) -> Self {
-        Self { hosted: true, ..Self::new(root, cx) }
-    }
-
-    /// Re-reads everything: status, history and branches.
+    /// Re-reads everything in parallel: status, history and branches.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.tab == Tab::Branches {
             self.load_branches(false, cx);
@@ -189,7 +232,18 @@ impl GitView {
         let (root, limit) = (self.root.clone(), self.history_limit);
         cx.spawn(async move |this, cx| {
             let (status, commits, branches) = cx
-                .background_spawn(async move { (git::status(&root), git::log(&root, limit), git::branches(&root)) })
+                .background_spawn(async move {
+                    std::thread::scope(|scope| {
+                        let a = scope.spawn(|| git::status(&root));
+                        let b = scope.spawn(|| git::log(&root, limit));
+                        let c = scope.spawn(|| git::branches(&root));
+                        (
+                            a.join().unwrap_or_else(|_| Err("status thread panicked".into())),
+                            b.join().unwrap_or_else(|_| Err("log thread panicked".into())),
+                            c.join().unwrap_or_else(|_| Err("branches thread panicked".into())),
+                        )
+                    })
+                })
                 .await;
             this.update(cx, |this, cx| {
                 match status {
@@ -210,10 +264,71 @@ impl GitView {
         .detach();
     }
 
+    /// Re-reads only history and branches (in parallel) when `status` is supplied by the host.
+    pub fn refresh_history_and_branches(&mut self, cx: &mut Context<Self>) {
+        if self.tab == Tab::Branches {
+            self.load_branches(false, cx);
+        }
+        let (root, limit) = (self.root.clone(), self.history_limit);
+        cx.spawn(async move |this, cx| {
+            let (commits, branches) = cx
+                .background_spawn(async move {
+                    std::thread::scope(|scope| {
+                        let a = scope.spawn(|| git::log(&root, limit));
+                        let b = scope.spawn(|| git::branches(&root));
+                        (
+                            a.join().unwrap_or_else(|_| Err("log thread panicked".into())),
+                            b.join().unwrap_or_else(|_| Err("branches thread panicked".into())),
+                        )
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if let Ok(c) = commits {
+                    this.commits = c;
+                }
+                this.history_read = true;
+                if let Ok(b) = branches {
+                    this.branches = b;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Re-reads status only; upgrades to a full refresh if `HEAD` moved.
+    fn refresh_status(&mut self, cx: &mut Context<Self>) {
+        let root = self.root.clone();
+        cx.spawn(async move |this, cx| {
+            let status = cx.background_spawn(async move { git::status(&root) }).await;
+            this.update(cx, |this, cx| match status {
+                Ok(s) => this.apply_status(s, cx),
+                Err(e) => {
+                    this.error = Some(e);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Accepts a freshly read `Status` from the hosting `GitPane` (or `refresh_status`),
+    /// avoiding duplicate `git::status` calls; refreshes history/branches only if `HEAD` moved.
+    pub fn apply_status(&mut self, status: Status, cx: &mut Context<Self>) {
+        let moved = self.status.as_ref().is_some_and(|s| s.oid != status.oid || s.head != status.head);
+        self.set_status(status, cx);
+        if moved {
+            self.refresh_history_and_branches(cx);
+        }
+    }
+
     /// Starts the periodic status poller while this view is visible and focused;
-    /// the task exits on its own as soon as the view goes off-screen or unfocused.
+    /// skipped when hosted by `GitPane` (which owns the filesystem watcher and feeds status in).
     pub(crate) fn ensure_polling(&mut self, cx: &mut Context<Self>) {
-        if self.poll_running || cx.active_window().is_none() {
+        if self.hosted || self.poll_running || cx.active_window().is_none() {
             return;
         }
         self.poll_running = true;
@@ -331,21 +446,25 @@ impl GitView {
         let base = self.branch_tab.overview.as_ref().and_then(|o| o.default.clone());
         cx.spawn(async move |this, cx| {
             let sel = selection.clone();
+            let multi = matches!(sel, Selection::Commit(_) | Selection::Compare(_));
             let loaded = cx
                 .background_spawn(async move {
-                    match &sel {
+                    let (files, detail) = match &sel {
                         Selection::File { path, staged } => {
-                            git::file_diff(&root, path, *staged, untracked).map(|d| (vec![d], None))
+                            git::file_diff(&root, path, *staged, untracked).map(|d| (vec![d], None))?
                         }
                         Selection::Commit(sha) => git::commit_detail(&root, sha).map(|mut d| {
                             let files = std::mem::take(&mut d.files);
                             (files, Some(d))
-                        }),
+                        })?,
                         Selection::Compare(branch) => match &base {
-                            Some(base) => git::compare_diff(&root, base, branch).map(|files| (files, None)),
-                            None => Err("There's no default branch to compare with".into()),
+                            Some(base) => git::compare_diff(&root, base, branch).map(|files| (files, None))?,
+                            None => return Err("There's no default branch to compare with".into()),
                         },
-                    }
+                    };
+                    // Syntax lexing and word-diffing run off the UI thread so large diffs stay smooth.
+                    let state = DiffState::new(&files, multi);
+                    Ok((state, detail))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -353,10 +472,9 @@ impl GitView {
                 if this.selected.as_ref() != Some(&selection) {
                     return;
                 }
-                let multi = matches!(selection, Selection::Commit(_) | Selection::Compare(_));
                 match loaded {
-                    Ok((files, detail)) => {
-                        this.diff = DiffState::new(&files, multi);
+                    Ok((state, detail)) => {
+                        this.diff = state;
                         this.detail = detail;
                     }
                     Err(e) => this.diff = DiffState::failed(e),
@@ -369,7 +487,7 @@ impl GitView {
     }
 
     /// Runs a git operation in the background, then refreshes. `then` runs on
-    /// success, back on the UI thread.
+    /// success, back on the UI thread. Ignores re-entry while busy (for commit/sync/branch ops).
     fn run(
         &mut self,
         label: &'static str,
@@ -380,7 +498,32 @@ impl GitView {
         if self.busy.is_some() {
             return;
         }
+        self.start_op(QueuedOp { label, refresh: RefreshKind::Full, op: Box::new(op), then: Box::new(then) }, cx);
+    }
+
+    /// Runs a quick local git operation (stage/unstage/discard/delete), queueing it in FIFO
+    /// order if another op is already in flight so rapid clicks are never dropped, and coalescing
+    /// the post-burst refresh to a single pass once the queue drains.
+    pub(super) fn enqueue_op(
+        &mut self,
+        label: &'static str,
+        refresh: RefreshKind,
+        cx: &mut Context<Self>,
+        op: impl FnOnce(&Path) -> Result<(), String> + Send + 'static,
+        then: impl FnOnce(&mut Self, &mut Context<Self>) + 'static,
+    ) {
+        let queued = QueuedOp { label, refresh, op: Box::new(op), then: Box::new(then) };
+        if self.busy.is_some() {
+            self.queued_ops.push_back(queued);
+            return;
+        }
+        self.start_op(queued, cx);
+    }
+
+    fn start_op(&mut self, next: QueuedOp, cx: &mut Context<Self>) {
+        let QueuedOp { label, refresh, op, then } = next;
         self.busy = Some(label.into());
+        self.pending_refresh = Some(self.pending_refresh.map_or(refresh, |p| p.merge(refresh)));
         self.error = None;
         cx.notify();
         let root = self.root.clone();
@@ -395,7 +538,24 @@ impl GitView {
                     Err(e) if e == git::CANCELLED => {}
                     Err(e) => this.error = Some(e),
                 }
-                this.refresh(cx);
+                if let Some(queued) = this.queued_ops.pop_front() {
+                    this.start_op(queued, cx);
+                    return;
+                }
+                let kind = this.pending_refresh.take().unwrap_or(RefreshKind::Full);
+                if this.hosted {
+                    // `GitPane` handles `GitEvent::Changed` by reading status + file stats once
+                    // and feeding `Status` back via `apply_status`; only refresh log/branches here
+                    // when HEAD or refs may have moved.
+                    if kind == RefreshKind::Full {
+                        this.refresh_history_and_branches(cx);
+                    }
+                } else {
+                    match kind {
+                        RefreshKind::StatusOnly => this.refresh_status(cx),
+                        RefreshKind::Full => this.refresh(cx),
+                    }
+                }
                 this.changed(cx);
                 cx.notify();
             })

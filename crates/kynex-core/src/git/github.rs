@@ -124,22 +124,64 @@ fn checks(rollup: &Value) -> Option<Checks> {
 
 /// Which of `branches` GitHub protects: classic branch protection, or an
 /// active ruleset that stops deleting or force-pushing it, or requires pull
-/// requests. One `gh` call, plus one per branch for rulesets. Blocks.
+/// requests. Checks repo rulesets first so repos without active branch rulesets
+/// avoid per-branch API calls; when rulesets exist, per-branch checks run in parallel.
 pub fn protected(root: &Path, branches: &[String]) -> Result<HashSet<String>, String> {
-    let classic = gh(root, &["api", "repos/{owner}/{repo}/branches?protected=true&per_page=100", "--paginate"])?;
+    let (classic_res, rulesets_res) = std::thread::scope(|scope| {
+        let a = scope
+            .spawn(|| gh(root, &["api", "repos/{owner}/{repo}/branches?protected=true&per_page=100", "--paginate"]));
+        let b = scope.spawn(|| gh(root, &["api", "repos/{owner}/{repo}/rulesets?includes_parents=true&per_page=100"]));
+        (
+            a.join().unwrap_or_else(|_| Err("github thread panicked".into())),
+            b.join().unwrap_or_else(|_| Err("github thread panicked".into())),
+        )
+    });
+    let classic = classic_res?;
     let mut out = parse_branch_names(&classic);
-    for b in branches {
-        if out.contains(b) {
-            continue;
+    // If the repo reports no active branch rulesets at all, no per-branch lookups are needed.
+    if let Ok(rs) = &rulesets_res
+        && !has_active_branch_rulesets(rs)
+    {
+        return Ok(out);
+    }
+    let remaining: Vec<&String> = branches.iter().filter(|b| !out.contains(b.as_str())).collect();
+    if remaining.is_empty() {
+        return Ok(out);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let found = std::sync::Mutex::new(Vec::<String>::new());
+    let workers = remaining.len().min(6);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&b) = remaining.get(i) else { break };
+                    if let Ok(rules) =
+                        gh(root, &["api", &format!("repos/{{owner}}/{{repo}}/rules/branches/{}", encode(b))])
+                        && rules_protect(&rules)
+                        && let Ok(mut guard) = found.lock()
+                    {
+                        guard.push(b.clone());
+                    }
+                }
+            });
         }
-        // Rulesets can name branches by pattern, so ask about each one.
-        if let Ok(rules) = gh(root, &["api", &format!("repos/{{owner}}/{{repo}}/rules/branches/{}", encode(b))])
-            && rules_protect(&rules)
-        {
-            out.insert(b.clone());
-        }
+    });
+    if let Ok(extra) = found.into_inner() {
+        out.extend(extra);
     }
     Ok(out)
+}
+
+/// Whether the `/rulesets` response contains at least one active branch ruleset.
+pub(crate) fn has_active_branch_rulesets(json: &str) -> bool {
+    let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return true };
+    list.iter().any(|r| {
+        let target = r["target"].as_str().unwrap_or("branch");
+        let enforcement = r["enforcement"].as_str().unwrap_or("active");
+        target == "branch" && enforcement != "disabled"
+    })
 }
 
 /// The names in a `branches` API listing; `--paginate` may join several arrays.
@@ -217,6 +259,10 @@ mod tests {
         assert!(rules_protect(r#"[{"type":"deletion","ruleset_id":1}]"#));
         assert!(!rules_protect(r#"[{"type":"required_signatures"}]"#));
         assert!(!rules_protect("[]"));
+        assert!(!has_active_branch_rulesets("[]"));
+        assert!(!has_active_branch_rulesets(r#"[{"target":"tag","enforcement":"active"}]"#));
+        assert!(!has_active_branch_rulesets(r#"[{"target":"branch","enforcement":"disabled"}]"#));
+        assert!(has_active_branch_rulesets(r#"[{"target":"branch","enforcement":"active"}]"#));
         assert_eq!(encode("feat/a b#1"), "feat/a%20b%231");
     }
 }

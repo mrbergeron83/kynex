@@ -35,8 +35,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Entity, EventEmitter, UniformListScrollHandle, Window, div, prelude::*};
-use kynex_core::git::{self, Change, Staged, TreeFile, TreeRow, tree_files, tree_rows};
+use kynex_core::git::{self, Change, Staged, Status, TreeFile, TreeRow, tree_files, tree_rows};
 use kynex_core::tiling::GitTab;
+use kynex_core::watch::{WorktreeSignal, WorktreeWatch, watch_worktree};
 use kynex_core::workspace::same_folder;
 
 use self::actions::{Confirm, RowMenu};
@@ -44,8 +45,11 @@ use crate::app::worktrees::Worktrees;
 use crate::git::{GitEvent, GitView};
 use crate::theme::theme;
 
-/// How often the working tree is re-read while the pane is on screen.
+/// Fallback poll interval when OS filesystem watching isn't available.
 const POLL_EVERY: Duration = Duration::from_secs(3);
+
+/// Slow safety fallback interval while OS filesystem signals (`WorktreeWatch`) are active.
+const FALLBACK_POLL_EVERY: Duration = Duration::from_secs(60);
 
 /// Under this width (in pixels) the bars fold their buttons to icons.
 const COMPACT_UNDER: f32 = 400.;
@@ -78,6 +82,9 @@ pub struct GitPane {
     views: HashMap<PathBuf, Entity<GitView>>,
     files: Rc<Vec<TreeFile>>,
     rows: Rc<Vec<TreeRow>>,
+    /// Cached folder paths and per-folder staged states, rebuilt whenever `files` changes.
+    all_folders: HashSet<String>,
+    folder_staged: HashMap<String, Staged>,
     /// The selected worktree has been read, so an empty list is really empty.
     loaded: bool,
     error: Option<String>,
@@ -86,6 +93,13 @@ pub struct GitPane {
     /// A read is running; `again` asks for another once it's done.
     busy: bool,
     again: bool,
+    /// OS filesystem watcher on `selected` (working tree + git metadata); `None` falls back to polling.
+    wt_watch: Option<WorktreeWatch>,
+    watch_tx: async_channel::Sender<WorktreeSignal>,
+    /// Signal received while the pane was off-screen or unfocused, replayed on next render.
+    dirty_signal: Option<WorktreeSignal>,
+    /// Most recently read `Status` for `selected`, forwarded to a newly created `GitView`.
+    last_status: Option<Status>,
     /// Whether the periodic poll task is running (stops when hidden or unfocused).
     poll_running: bool,
     /// When the pane last drew; polling stops while it isn't on screen.
@@ -104,8 +118,12 @@ pub struct GitPane {
 }
 
 /// Status and line counts of every changed file in `root`. Blocking.
-fn read(root: &Path) -> Result<Vec<TreeFile>, String> {
+/// Skips `git diff HEAD --numstat` completely when the working tree is clean.
+fn read(root: &Path) -> Result<(Status, Vec<TreeFile>), String> {
     let status = git::status(root)?;
+    if status.files.is_empty() {
+        return Ok((status, Vec::new()));
+    }
     let untracked: Vec<&str> = status
         .files
         .iter()
@@ -113,14 +131,27 @@ fn read(root: &Path) -> Result<Vec<TreeFile>, String> {
         .map(|f| f.path.as_str())
         .collect();
     let stats = git::file_stats(root, &untracked)?;
-    Ok(tree_files(&status, &stats))
+    let files = tree_files(&status, &stats);
+    Ok((status, files))
 }
 
 impl GitPane {
     pub fn new(root: PathBuf, worktrees: Entity<Worktrees>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&worktrees, |this, _, cx| {
-            this.poll(cx);
-            cx.notify();
+        // Repaint the worktree list when its summary updates; the selected worktree's own
+        // `WorktreeWatch` handles refreshing `files`, avoiding a double-load bounce.
+        cx.observe(&worktrees, |_, _, cx| cx.notify()).detach();
+        let (watch_tx, watch_rx) = async_channel::bounded::<WorktreeSignal>(4);
+        cx.spawn(async move |this, cx| {
+            while let Ok(mut sig) = watch_rx.recv().await {
+                while let Ok(more) = watch_rx.try_recv() {
+                    if more == WorktreeSignal::Refs {
+                        sig = WorktreeSignal::Refs;
+                    }
+                }
+                if this.update(cx, |this, cx| this.on_watch_signal(sig, cx)).is_err() {
+                    break;
+                }
+            }
         })
         .detach();
         let mut pane = Self {
@@ -130,11 +161,17 @@ impl GitPane {
             views: HashMap::new(),
             files: Rc::default(),
             rows: Rc::default(),
+            all_folders: HashSet::new(),
+            folder_staged: HashMap::new(),
             loaded: false,
             error: None,
             closed: HashMap::new(),
             busy: false,
             again: false,
+            wt_watch: None,
+            watch_tx,
+            dirty_signal: None,
+            last_status: None,
             poll_running: false,
             drawn: None,
             scroll: UniformListScrollHandle::new(),
@@ -144,8 +181,33 @@ impl GitPane {
             tab: GitTab::Changes,
             pane: None,
         };
+        pane.attach_watch();
         pane.load(cx);
         pane
+    }
+
+    fn attach_watch(&mut self) {
+        let tx = self.watch_tx.clone();
+        self.wt_watch = watch_worktree(&self.selected, move |sig| {
+            let _ = tx.try_send(sig);
+        });
+    }
+
+    fn on_watch_signal(&mut self, sig: WorktreeSignal, cx: &mut Context<Self>) {
+        let on_screen = self.drawn.is_some_and(|t| t.elapsed() < FALLBACK_POLL_EVERY);
+        if !on_screen || cx.active_window().is_none() {
+            self.dirty_signal = Some(match (self.dirty_signal, sig) {
+                (Some(WorktreeSignal::Refs), _) | (_, WorktreeSignal::Refs) => WorktreeSignal::Refs,
+                _ => WorktreeSignal::Worktree,
+            });
+            return;
+        }
+        self.load(cx);
+        if sig == WorktreeSignal::Refs
+            && let Some(v) = self.views.get(&self.selected).cloned()
+        {
+            v.update(cx, |v, cx| v.refresh_history_and_branches(cx));
+        }
     }
 
     /// Shows worktree `path`'s changes.
@@ -154,10 +216,15 @@ impl GitPane {
             self.selected = path;
             self.files = Rc::default();
             self.rows = Rc::default();
+            self.all_folders.clear();
+            self.folder_staged.clear();
             self.loaded = false;
             self.error = None;
             self.menu = None;
             self.confirm = None;
+            self.last_status = None;
+            self.dirty_signal = None;
+            self.attach_watch();
         }
         self.load(cx);
         cx.notify();
@@ -186,7 +253,7 @@ impl GitPane {
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.load(cx);
         let view = self.view(cx);
-        view.update(cx, |v, cx| v.refresh(cx));
+        view.update(cx, |v, cx| v.refresh_history_and_branches(cx));
     }
 
     /// The selected worktree's Git view, made the first time it's needed.
@@ -195,7 +262,14 @@ impl GitPane {
             return v.clone();
         }
         let root = self.selected.clone();
-        let view = cx.new(|cx| GitView::hosted(root.clone(), cx));
+        let initial_status = self.last_status.clone();
+        let view = cx.new(|cx| {
+            let mut v = GitView::hosted(root.clone(), cx);
+            if let Some(st) = initial_status {
+                v.apply_status(st, cx);
+            }
+            v
+        });
         cx.observe(&view, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&view, move |this, view, ev: &GitEvent, cx| match ev {
             GitEvent::Changed => {
@@ -211,14 +285,19 @@ impl GitPane {
         view
     }
 
+    fn poll_interval(&self) -> Duration {
+        if self.wt_watch.is_some() { FALLBACK_POLL_EVERY } else { POLL_EVERY }
+    }
+
     fn ensure_polling(&mut self, cx: &mut Context<Self>) {
         if self.poll_running || cx.active_window().is_none() {
             return;
         }
         self.poll_running = true;
+        let wait = self.poll_interval();
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(POLL_EVERY).await;
+                cx.background_executor().timer(wait).await;
                 let keep = this.update(cx, |this, cx| this.poll(cx));
                 if !matches!(keep, Ok(true)) {
                     break;
@@ -229,7 +308,7 @@ impl GitPane {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
-        let on_screen = self.drawn.is_some_and(|t| t.elapsed() < POLL_EVERY * 2);
+        let on_screen = self.drawn.is_some_and(|t| t.elapsed() < self.poll_interval() * 2);
         if on_screen && cx.active_window().is_some() {
             self.load(cx);
             true
@@ -248,7 +327,7 @@ impl GitPane {
         let path = self.selected.clone();
         cx.spawn(async move |this, cx| {
             let at = path.clone();
-            let files = cx.background_spawn(async move { read(&at) }).await;
+            let result = cx.background_spawn(async move { read(&at) }).await;
             this.update(cx, |this, cx| {
                 this.busy = false;
                 // Another worktree was picked meanwhile, or something changed: what was read
@@ -257,9 +336,13 @@ impl GitPane {
                     this.load(cx);
                     return;
                 }
-                match files {
-                    Ok(files) => {
+                match result {
+                    Ok((status, files)) => {
                         this.error = None;
+                        this.last_status = Some(status.clone());
+                        if let Some(view) = this.views.get(&path).cloned() {
+                            view.update(cx, |v, cx| v.apply_status(status, cx));
+                        }
                         if !this.loaded || *this.files != files {
                             this.files = Rc::new(files);
                             this.rebuild();
@@ -275,9 +358,25 @@ impl GitPane {
         .detach();
     }
 
-    fn rebuild(&mut self) {
+    pub(super) fn rebuild(&mut self) {
         let none = HashSet::new();
-        self.rows = Rc::new(tree_rows(&self.files, self.closed.get(&self.selected).unwrap_or(&none)));
+        let rows = tree_rows(&self.files, self.closed.get(&self.selected).unwrap_or(&none));
+        let all_rows = if self.closed.get(&self.selected).is_some_and(|c| !c.is_empty()) {
+            tree_rows(&self.files, &none)
+        } else {
+            rows.clone()
+        };
+        let mut all_folders = HashSet::new();
+        let mut folder_staged = HashMap::new();
+        for r in &all_rows {
+            if let TreeRow::Folder { path, staged, .. } = r {
+                all_folders.insert(path.clone());
+                folder_staged.insert(path.clone(), *staged);
+            }
+        }
+        self.rows = Rc::new(rows);
+        self.all_folders = all_folders;
+        self.folder_staged = folder_staged;
     }
 
     fn toggle(&mut self, folder: &str, cx: &mut Context<Self>) {
@@ -291,10 +390,10 @@ impl GitPane {
 
     /// Collapses every folder in the selected worktree, or expands them all if all are collapsed.
     pub(super) fn toggle_all_folders(&mut self, cx: &mut Context<Self>) {
-        let all = git::folder_paths(&self.files);
-        if all.is_empty() {
+        if self.all_folders.is_empty() {
             return;
         }
+        let all = self.all_folders.clone();
         let closed = self.closed.entry(self.selected.clone()).or_default();
         if all.iter().all(|f| closed.contains(f)) {
             closed.clear();
@@ -307,8 +406,8 @@ impl GitPane {
 
     /// Whether every folder in the selected worktree is currently collapsed.
     pub(super) fn all_folders_closed(&self) -> bool {
-        let all = git::folder_paths(&self.files);
-        !all.is_empty() && self.closed.get(&self.selected).is_some_and(|c| all.iter().all(|f| c.contains(f)))
+        !self.all_folders.is_empty()
+            && self.closed.get(&self.selected).is_some_and(|c| self.all_folders.iter().all(|f| c.contains(f)))
     }
 
     /// The selected worktree's folder name, for the bar (its branch is the picker below).
@@ -322,6 +421,9 @@ impl GitPane {
 impl Render for GitPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drawn = Some(Instant::now());
+        if let Some(sig) = self.dirty_signal.take() {
+            self.on_watch_signal(sig, cx);
+        }
         self.ensure_polling(cx);
         let t = theme(cx).clone();
         let view = self.view(cx);

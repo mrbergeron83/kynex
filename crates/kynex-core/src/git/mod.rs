@@ -38,7 +38,8 @@ pub use diff::{
 pub use hunk::{ChangeBlock, ChangeKind, compact_diff, extract_change_blocks};
 pub use log::{Commit, CommitDetail, HISTORY_PAGE, Ref, RefKind, commit_detail, log, more_history};
 pub use ops::{
-    Sync, commit, delete_file, discard, discard_all, last_message, stage, stage_all, sync, unstage, unstage_all,
+    Sync, commit, delete_file, delete_files, discard, discard_all, discard_all_many, discard_many, last_message, stage,
+    stage_all, sync, unstage, unstage_all,
 };
 pub use status::{Change, FileStatus, Head, Status, find_file, status};
 pub use tree::{

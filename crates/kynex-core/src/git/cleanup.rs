@@ -100,28 +100,78 @@ pub struct Overview {
 }
 
 /// Reads branches, worktrees and what's merged, with `github`'s pull requests
-/// and protection ([`github_info`]) when it answered. Many git calls; blocks.
+/// and protection ([`github_info`]) when it answered. Parallelizes git calls; blocks.
 pub fn overview(root: &Path, github: Option<&GitHubInfo>) -> Result<Overview, String> {
-    let list = branches(root)?;
-    let default = default_branch(root);
+    let (list_res, default, overrides, worktrees) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| branches(root));
+        let b = scope.spawn(|| default_branch(root));
+        let c = scope.spawn(|| protected_overrides(root));
+        let d = scope.spawn(|| list_worktrees(root).unwrap_or_default());
+        (
+            a.join().unwrap_or_else(|_| Err("branches thread panicked".into())),
+            b.join().unwrap_or(None),
+            c.join().unwrap_or_default(),
+            d.join().unwrap_or_default(),
+        )
+    });
+    let list = list_res?;
     let merged = default.as_deref().map(|d| merged_into(root, d).unwrap_or_default());
-    let overrides = protected_overrides(root);
+
+    // Identify local branches that need `git cherry` and compute them in parallel.
+    let mut cherry_targets: Vec<String> = Vec::new();
+    if let (Some(_), Some(set)) = (&default, &merged) {
+        for b in &list {
+            if b.remote || set.contains(&b.name) {
+                continue;
+            }
+            let pr_merged = github.and_then(|g| g.prs.get(b.short_name())).is_some_and(|p| p.state == PrState::Merged);
+            if !pr_merged {
+                cherry_targets.push(b.name.clone());
+            }
+        }
+    }
+    let mut cherry_counts: HashMap<String, Option<usize>> = HashMap::new();
+    if let Some(d) = default.as_deref()
+        && !cherry_targets.is_empty()
+    {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let out = std::sync::Mutex::new(HashMap::<String, Option<usize>>::with_capacity(cherry_targets.len()));
+        let workers = cherry_targets.len().min(6);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(name) = cherry_targets.get(i) else { break };
+                        let count = unique_commits(root, d, name).ok();
+                        if let Ok(mut guard) = out.lock() {
+                            guard.insert(name.clone(), count);
+                        }
+                    }
+                });
+            }
+        });
+        if let Ok(map) = out.into_inner() {
+            cherry_counts = map;
+        }
+    }
+
     let rows = list
         .into_iter()
         .map(|branch| {
             let pr = github.and_then(|g| g.prs.get(branch.short_name()).cloned());
             let state = match (&default, &merged) {
                 _ if branch.remote => Merged::Unknown,
-                (Some(d), Some(set)) => {
+                (Some(_), Some(set)) => {
                     if set.contains(&branch.name) {
                         Merged::Yes
                     } else if pr.as_ref().is_some_and(|p| p.state == PrState::Merged) {
                         Merged::Squashed
                     } else {
-                        match unique_commits(root, d, &branch.name) {
-                            Ok(0) => Merged::Squashed,
-                            Ok(n) => Merged::No(n),
-                            Err(_) => Merged::Unknown,
+                        match cherry_counts.get(&branch.name).copied().flatten() {
+                            Some(0) => Merged::Squashed,
+                            Some(n) => Merged::No(n),
+                            None => Merged::Unknown,
                         }
                     }
                 }
@@ -137,12 +187,25 @@ pub fn overview(root: &Path, github: Option<&GitHubInfo>) -> Result<Overview, St
             }
         })
         .collect();
-    Ok(Overview {
-        default,
-        branches: rows,
-        worktrees: list_worktrees(root).unwrap_or_default(),
-        github: github.is_some(),
-    })
+    Ok(Overview { default, branches: rows, worktrees, github: github.is_some() })
+}
+
+/// Applies freshly fetched [`GitHubInfo`] onto an already-loaded [`Overview`] without
+/// re-running git commands (updates PR badges, squash-merged status, and protection).
+pub fn apply_github(overview: &mut Overview, github: &GitHubInfo, overrides: &HashMap<String, bool>) {
+    let default = overview.default.as_deref();
+    for row in &mut overview.branches {
+        let short = row.branch.short_name().to_string();
+        row.pr = github.prs.get(&short).cloned();
+        if !row.branch.remote
+            && row.merged != Merged::Yes
+            && row.pr.as_ref().is_some_and(|p| p.state == PrState::Merged)
+        {
+            row.merged = Merged::Squashed;
+        }
+        row.protected = is_protected(&short, default, Some(&github.protected), overrides);
+    }
+    overview.github = true;
 }
 
 /// What GitHub said, kept a few minutes so a refresh doesn't ask again.
@@ -153,13 +216,26 @@ pub struct GitHubInfo {
 }
 
 /// Pull requests and protection for the repo's local branches, or `None` when
-/// `gh` isn't there or can't see the repo. A few `gh` calls; blocks.
+/// `gh` isn't there or can't see the repo. Runs `gh` calls in parallel; blocks.
 pub fn github_info(root: &Path) -> Option<GitHubInfo> {
-    let prs = github::pull_requests(root).ok()?;
     let list = branches(root).ok()?;
     let names: Vec<String> = list.iter().filter(|b| !b.remote).map(|b| b.name.clone()).collect();
-    let protected = github::protected(root, &names).ok()?;
-    Some(GitHubInfo { prs, protected })
+    github_info_for(root, &names)
+}
+
+/// Like [`github_info`], reusing already-listed local branch names.
+pub fn github_info_for(root: &Path, local_names: &[String]) -> Option<GitHubInfo> {
+    let (prs, protected) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| github::pull_requests(root).ok());
+        let b = scope.spawn(|| github::protected(root, local_names).ok());
+        (a.join().ok().flatten(), b.join().ok().flatten())
+    });
+    Some(GitHubInfo { prs: prs?, protected: protected? })
+}
+
+/// Reads per-branch `kynex-protected` overrides from git config.
+pub fn protection_overrides(root: &Path) -> HashMap<String, bool> {
+    protected_overrides(root)
 }
 
 /// One thing "Clean up merged…" would do.

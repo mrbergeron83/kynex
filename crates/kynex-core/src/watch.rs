@@ -16,6 +16,56 @@ pub const QUIET: Duration = Duration::from_millis(120);
 /// or a `git worktree add` writes several files, and refreshing once is enough.
 pub const GIT_QUIET: Duration = Duration::from_millis(400);
 
+/// How long working-tree edits must stay quiet before [`WorktreeWatch`] rings.
+pub const WORKTREE_QUIET: Duration = Duration::from_millis(150);
+
+/// Directories whose contents are generated build/cache artifacts that change constantly
+/// and are virtually always gitignored; skipping them avoids useless wakeups (and saves
+/// inotify watch descriptors on Linux).
+const IGNORED_DIRS: &[&str] = &[
+    "target",
+    "node_modules",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".nuxt",
+    ".turbo",
+    ".cache",
+    ".parcel-cache",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    ".gradle",
+    "bazel-out",
+    "bazel-bin",
+];
+
+/// What changed under a watched working tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorktreeSignal {
+    /// Working tree file(s) or `.git/index` changed: refresh status/diff only.
+    Worktree,
+    /// `.git/HEAD`, `.git/refs`, `.git/packed-refs`, or `.git/worktrees` changed:
+    /// `HEAD` or branches may have moved too.
+    Refs,
+}
+
+impl WorktreeSignal {
+    fn merge(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Refs, _) | (_, Self::Refs) => Self::Refs,
+            _ => Self::Worktree,
+        }
+    }
+}
+
+/// A working tree being watched for file edits and git metadata changes; dropping it stops watching.
+pub struct WorktreeWatch {
+    _watcher: notify::RecommendedWatcher,
+}
+
 /// A folder being watched; dropping it stops the watching.
 pub struct Watch {
     _watcher: notify::RecommendedWatcher,
@@ -150,6 +200,189 @@ impl GitWatch {
     }
 }
 
+/// Classifies a filesystem event path under `root` (or a linked worktree's `git_dir`) into
+/// `Some(WorktreeSignal)` when the Git pane should refresh, or `None` when it's noise
+/// (`.git/objects`, `.lock` files, heavy build/cache directories).
+fn classify_worktree_path(root: &Path, git_dir: Option<&Path>, path: &Path) -> Option<WorktreeSignal> {
+    if let Some(gd) = git_dir
+        && let Ok(rel) = path.strip_prefix(gd)
+    {
+        let mut parts = rel.components();
+        return match parts.next().and_then(|c| c.as_os_str().to_str()) {
+            Some("HEAD" | "packed-refs") if parts.next().is_none() => Some(WorktreeSignal::Refs),
+            Some("refs" | "worktrees") => Some(WorktreeSignal::Refs),
+            Some("index") if parts.next().is_none() => Some(WorktreeSignal::Worktree),
+            _ => None,
+        };
+    }
+    let rel = path.strip_prefix(root).ok()?;
+    let mut parts = rel.components();
+    let first = parts.next()?.as_os_str().to_str()?;
+    if first == ".git" {
+        return match parts.next().and_then(|c| c.as_os_str().to_str()) {
+            Some("HEAD" | "packed-refs") if parts.next().is_none() => Some(WorktreeSignal::Refs),
+            Some("refs" | "worktrees") => Some(WorktreeSignal::Refs),
+            Some("index") if parts.next().is_none() => Some(WorktreeSignal::Worktree),
+            _ => None,
+        };
+    }
+    if IGNORED_DIRS.contains(&first) {
+        return None;
+    }
+    for c in parts {
+        if let Some(s) = c.as_os_str().to_str()
+            && IGNORED_DIRS.contains(&s)
+        {
+            return None;
+        }
+    }
+    Some(WorktreeSignal::Worktree)
+}
+
+/// Resolves a linked worktree's gitdir from a `.git` file (`gitdir: ...`), if applicable.
+fn linked_git_dir(root: &Path) -> Option<PathBuf> {
+    let dot_git = root.join(".git");
+    if !dot_git.is_file() {
+        return None;
+    }
+    let content = std::fs::read_to_string(&dot_git).ok()?;
+    let raw = content.lines().next()?.strip_prefix("gitdir:")?.trim();
+    let p = Path::new(raw);
+    let resolved = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+    resolved.is_dir().then_some(resolved)
+}
+
+fn ring_signal_when_quiet(
+    rx: mpsc::Receiver<WorktreeSignal>,
+    quiet: Duration,
+    on_change: impl Fn(WorktreeSignal) + Send + 'static,
+) -> Result<(), String> {
+    std::thread::Builder::new()
+        .name("kynex-wt-watch".into())
+        .spawn(move || {
+            while let Ok(mut sig) = rx.recv() {
+                loop {
+                    match rx.recv_timeout(quiet) {
+                        Ok(next) => sig = sig.merge(next),
+                        Err(mpsc::RecvTimeoutError::Timeout) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                on_change(sig);
+            }
+        })
+        .map(drop)
+        .map_err(|e| format!("Couldn't start watching: {e}"))
+}
+
+/// Watches `root`'s working tree and git metadata for changes while the Git pane is open.
+/// Returns `None` if watching isn't possible (missing folder, watch limit reached); callers
+/// fall back to periodic polling.
+pub fn watch_worktree(root: &Path, on_change: impl Fn(WorktreeSignal) + Send + 'static) -> Option<WorktreeWatch> {
+    if !root.is_dir() {
+        return None;
+    }
+    let (tx, rx) = mpsc::channel::<WorktreeSignal>();
+    let mut roots = vec![root.to_path_buf()];
+    if let Ok(real) = root.canonicalize()
+        && real != root
+    {
+        roots.push(real);
+    }
+    let linked = linked_git_dir(root);
+    let mut linked_dirs = Vec::new();
+    if let Some(gd) = &linked {
+        linked_dirs.push(gd.clone());
+        if let Ok(real) = gd.canonicalize()
+            && real != *gd
+        {
+            linked_dirs.push(real);
+        }
+    }
+    let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+        let sig = match event {
+            Err(_) => Some(WorktreeSignal::Refs),
+            Ok(e) if e.need_rescan() => Some(WorktreeSignal::Refs),
+            Ok(e) if e.kind.is_access() => None,
+            Ok(e) => e.paths.iter().fold(None::<WorktreeSignal>, |acc, p| {
+                let s = roots.iter().find_map(|r| {
+                    linked_dirs
+                        .iter()
+                        .find_map(|gd| classify_worktree_path(r, Some(gd), p))
+                        .or_else(|| classify_worktree_path(r, None, p))
+                });
+                match (acc, s) {
+                    (Some(a), Some(b)) => Some(a.merge(b)),
+                    (a, b) => a.or(b),
+                }
+            }),
+        };
+        if let Some(sig) = sig {
+            let _ = tx.send(sig);
+        }
+    })
+    .ok()?;
+    #[cfg(target_os = "linux")]
+    {
+        if !watch_linux_tree(&mut watcher, root, 4096) {
+            return None;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        watcher.watch(root, RecursiveMode::Recursive).ok()?;
+    }
+    if let Some(gd) = &linked {
+        let _ = watcher.watch(gd, RecursiveMode::NonRecursive);
+        let refs = gd.join("refs");
+        if refs.is_dir() {
+            let _ = watcher.watch(&refs, RecursiveMode::Recursive);
+        }
+    }
+    ring_signal_when_quiet(rx, WORKTREE_QUIET, on_change).ok()?;
+    Some(WorktreeWatch { _watcher: watcher })
+}
+
+#[cfg(target_os = "linux")]
+fn watch_linux_tree(watcher: &mut notify::RecommendedWatcher, root: &Path, limit: usize) -> bool {
+    let mut stack = vec![root.to_path_buf()];
+    let mut count = 0usize;
+    while let Some(dir) = stack.pop() {
+        if count >= limit {
+            return false;
+        }
+        if watcher.watch(&dir, RecursiveMode::NonRecursive).is_err() {
+            return false;
+        }
+        count += 1;
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if !ft.is_dir() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            if IGNORED_DIRS.contains(&name_str) {
+                continue;
+            }
+            if dir == root && name_str == ".git" {
+                let gd = entry.path();
+                let _ = watcher.watch(&gd, RecursiveMode::NonRecursive);
+                for sub in ["refs", "worktrees"] {
+                    let p = gd.join(sub);
+                    if p.is_dir() {
+                        let _ = watcher.watch(&p, RecursiveMode::Recursive);
+                    }
+                }
+                continue;
+            }
+            stack.push(entry.path());
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -276,5 +509,30 @@ mod tests {
     #[test]
     fn a_missing_folder_says_so() {
         assert!(watch(Path::new("/no/such/kynex/folder"), || {}).is_err());
+    }
+
+    #[test]
+    fn worktree_classifier_separates_worktree_refs_and_noise() {
+        let root = Path::new("/repo");
+        assert_eq!(classify_worktree_path(root, None, Path::new("/repo/src/main.rs")), Some(WorktreeSignal::Worktree));
+        assert_eq!(classify_worktree_path(root, None, Path::new("/repo/.git/index")), Some(WorktreeSignal::Worktree));
+        assert_eq!(classify_worktree_path(root, None, Path::new("/repo/.git/HEAD")), Some(WorktreeSignal::Refs));
+        assert_eq!(
+            classify_worktree_path(root, None, Path::new("/repo/.git/refs/heads/main")),
+            Some(WorktreeSignal::Refs)
+        );
+        assert_eq!(classify_worktree_path(root, None, Path::new("/repo/.git/packed-refs")), Some(WorktreeSignal::Refs));
+        for noise in [
+            "/repo/.git/index.lock",
+            "/repo/.git/objects/ab/cdef",
+            "/repo/.git/FETCH_HEAD",
+            "/repo/target/debug/kynex.exe",
+            "/repo/web/node_modules/pkg/index.js",
+            "/repo/.venv/lib/python.py",
+        ] {
+            assert_eq!(classify_worktree_path(root, None, Path::new(noise)), None, "{noise}");
+        }
+        assert_eq!(WorktreeSignal::Worktree.merge(WorktreeSignal::Refs), WorktreeSignal::Refs);
+        assert_eq!(WorktreeSignal::Refs.merge(WorktreeSignal::Worktree), WorktreeSignal::Refs);
     }
 }

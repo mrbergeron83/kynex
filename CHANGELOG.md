@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Git pane: replace 3-second polling loops with filtered OS working-tree file signals (`WorktreeWatch`), add FIFO queueing and optimistic stage/unstage updates so rapid clicks respond immediately without dropping, batch multi-file discard/delete into single git calls, parallelize and load the Branches tab in two phases (local branches immediately, GitHub PR/ruleset metadata asynchronously without per-branch API calls when no active rulesets exist), share status between `GitPane` and `GitView`, cache folder tree metadata, and move diff syntax/word-diff preparation off the UI thread (#582).
+
 ## [0.0.46] - 2026-12-10
 
 ### Added

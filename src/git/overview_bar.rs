@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, Axis, Bounds, CursorStyle, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
@@ -46,7 +47,7 @@ pub(crate) fn overview_bar(
     id: impl Into<ElementId>,
     scroll: UniformListScrollHandle,
     total_rows: usize,
-    marks: Rc<Vec<OverviewMark>>,
+    marks: Arc<Vec<OverviewMark>>,
     active: Option<Range<usize>>,
 ) -> OverviewBar {
     OverviewBar { id: id.into(), scroll, total_rows, marks, active }
@@ -61,7 +62,7 @@ pub(crate) struct OverviewBar {
     id: ElementId,
     scroll: UniformListScrollHandle,
     total_rows: usize,
-    marks: Rc<Vec<OverviewMark>>,
+    marks: Arc<Vec<OverviewMark>>,
     active: Option<Range<usize>>,
 }
 
