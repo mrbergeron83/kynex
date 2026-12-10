@@ -242,7 +242,11 @@ impl GitView {
                     .hover(|s| s.bg(t.hover))
                     .child(if change == Change::Untracked { "Delete?" } else { "Discard?" })
             } else {
-                icon_button(SharedString::from(format!("{id}-discard")), Icon::Undo, cx)
+                icon_button(
+                    SharedString::from(format!("{id}-discard")),
+                    if change == Change::Untracked { Icon::Trash } else { Icon::Undo },
+                    cx,
+                )
             };
             el.tooltip(Tooltip::text(if change == Change::Untracked {
                 "Delete this new file"

@@ -76,6 +76,37 @@ impl TreeFile {
     pub fn discardable(&self) -> bool {
         self.worktree.is_some_and(|c| c != Change::Conflicted)
     }
+
+    /// It has any staged or unstaged change that can be undone/reverted back to `HEAD`
+    /// (conflicts must be resolved rather than discarded).
+    pub fn revertible(&self) -> bool {
+        self.status != TreeStatus::Conflicted
+            && self.worktree != Some(Change::Conflicted)
+            && self.index != Some(Change::Conflicted)
+            && (self.worktree.is_some() || self.index.is_some())
+    }
+
+    /// A newly created file that does not exist in `HEAD` (untracked or newly staged `Added`):
+    /// undoing it means deleting the file.
+    pub fn is_new(&self) -> bool {
+        matches!(self.status, TreeStatus::Untracked | TreeStatus::Added)
+    }
+
+    /// Whether the file still exists in the working tree on disk (so it can be opened or deleted).
+    pub fn exists_on_disk(&self) -> bool {
+        self.status != TreeStatus::Deleted && self.worktree != Some(Change::Deleted)
+    }
+}
+
+/// Every distinct compacted folder path shown when `files` is fully expanded (for Collapse all).
+pub fn folder_paths(files: &[TreeFile]) -> HashSet<String> {
+    tree_rows(files, &HashSet::new())
+        .into_iter()
+        .filter_map(|r| match r {
+            TreeRow::Folder { path, .. } => Some(path),
+            TreeRow::File { .. } => None,
+        })
+        .collect()
 }
 
 /// What a row of the tree acts on.
@@ -429,7 +460,11 @@ mod tests {
         assert_eq!(sides("a", None, Some(Conflicted)).staged(), Staged::No);
         assert!(!sides("a", None, Some(Conflicted)).discardable());
         assert!(!sides("a", Some(Modified), None).discardable());
+        assert!(sides("a", Some(Modified), None).revertible());
+        assert!(!sides("a", None, Some(Conflicted)).revertible());
         assert!(sides("a", None, Some(Deleted)).discardable());
+        assert!(!sides("a", None, Some(Deleted)).exists_on_disk());
+        assert!(sides("a", Some(Modified), None).exists_on_disk());
         assert!(Staged::All.unstages() && !Staged::Partly.unstages() && !Staged::No.unstages());
     }
 

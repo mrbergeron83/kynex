@@ -51,6 +51,28 @@ impl GitView {
         self.run("Discarding", cx, move |root| files.iter().try_for_each(|f| git::discard(root, f)), |_, _| {});
     }
 
+    /// Reverts both staged and unstaged changes of `files` back to `HEAD` (deleting new files).
+    pub fn discard_all_files(&mut self, files: Vec<FileStatus>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        self.run("Discarding", cx, move |root| files.iter().try_for_each(|f| git::discard_all(root, f)), |_, _| {});
+    }
+
+    /// Deletes `files` from disk (and unstages newly added staged files).
+    pub fn delete_files(&mut self, files: Vec<FileStatus>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        self.run("Deleting", cx, move |root| files.iter().try_for_each(|f| git::delete_file(root, f)), |_, _| {});
+    }
+
+    /// Reports a non-git error (such as opening an external editor) in the Git pane's notice banner.
+    pub fn set_error(&mut self, error: String, cx: &mut Context<Self>) {
+        self.error = Some(error);
+        cx.notify();
+    }
+
     /// The commit box: message, Amend, and Commit (or Commit all with nothing staged).
     pub fn render_commit_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.touch(cx);
