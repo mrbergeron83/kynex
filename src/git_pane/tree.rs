@@ -7,13 +7,13 @@ use crate::ui::px;
 use gpui::{AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, SharedString, div, prelude::*, uniform_list};
 use kynex_core::git::{TreeRow, TreeStatus};
 
-use super::actions::Owned;
+use super::actions::{Confirm, ConfirmTarget, Owned};
 use super::{GitPane, GitPaneEvent};
 use crate::git::changes::stage_box;
 use crate::git::diff_view::counts;
 use crate::theme::{Palette, mono, theme};
 use crate::ui::wash::row_wash;
-use crate::ui::{Icon, Tooltip, icon, scrollbar, spinner};
+use crate::ui::{Icon, Tooltip, icon, icon_button, scrollbar, spinner};
 
 const ROW_HEIGHT: f32 = 24.;
 const INDENT: f32 = 12.;
@@ -106,32 +106,47 @@ impl GitPane {
             .into_any_element()
     }
 
-    /// "Discard?" on a row whose discard was asked for: a second click does it.
-    fn confirm_chip(&mut self, i: usize, what: &Owned, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.confirm.as_ref() != Some(what) {
-            return None;
-        }
-        let (label, tip) = self.discard_words(what)?;
+    /// Inline Undo/Delete hover button for `what`, or its red confirmation chip once clicked.
+    fn row_action(&mut self, i: usize, what: &Owned, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = theme(cx).clone();
+        if let Some(confirm) = self.confirm.clone()
+            && confirm.target == ConfirmTarget::Row(what.clone())
+        {
+            let (label, tip) = self.confirm_words(&confirm)?;
+            return Some(
+                div()
+                    .id(("git-pane-confirm", i))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(20.))
+                    .px_1p5()
+                    .rounded_sm()
+                    .text_xs()
+                    .text_color(t.error)
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.hover))
+                    .child(label)
+                    .tooltip(Tooltip::text(tip))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.run_confirm(confirm.clone(), cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let (action, icon_kind, tip) = self.hover_action(what)?;
         let what = what.clone();
         Some(
-            div()
-                .id(("git-pane-confirm", i))
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(20.))
-                .px_1p5()
-                .rounded_sm()
-                .text_xs()
-                .text_color(t.error)
-                .cursor_pointer()
-                .hover(|s| s.bg(t.hover))
-                .child(label)
+            icon_button(("git-pane-action", i), icon_kind, cx)
+                .size(px(18.))
+                .invisible()
+                .group_hover("git-pane-row", |s| s.visible())
                 .tooltip(Tooltip::text(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.discard(&what, cx);
+                    this.confirm = Some(Confirm { target: ConfirmTarget::Row(what.clone()), action: action.clone() });
+                    cx.notify();
                 }))
                 .into_any_element(),
         )
@@ -141,6 +156,7 @@ impl GitPane {
         let t = theme(cx).clone();
         let base = |depth: usize| {
             div()
+                .group("git-pane-row")
                 .relative()
                 .flex()
                 .items_center()
@@ -158,13 +174,13 @@ impl GitPane {
                 let what = Owned::Folder(path.clone());
                 let path = path.clone();
                 let check = self.row_box(SharedString::from(format!("git-pane-box-d:{path}")), &what, cx);
-                let confirm = self.confirm_chip(i, &what, cx);
+                let action = self.row_action(i, &what, cx);
                 base(*depth)
                     .id(("git-pane-folder", i))
                     .child(check)
                     .child(icon(if *open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_muted).size_3())
                     .child(div().flex_1().min_w_0().truncate().text_sm().text_color(t.text_muted).child(name.clone()))
-                    .children(confirm)
+                    .children(action)
                     .child(counts(*added, *removed, &t))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -186,7 +202,7 @@ impl GitPane {
                 let (root, path, untracked, staged) =
                     (self.selected.clone(), file.path.clone(), file.status == TreeStatus::Untracked, file.staged());
                 let check = self.row_box(SharedString::from(format!("git-pane-box-f:{path}")), &what, cx);
-                let confirm = self.confirm_chip(i, &what, cx);
+                let action = self.row_action(i, &what, cx);
                 base(*depth)
                     .id(("git-pane-file", i))
                     .child(check)
@@ -212,7 +228,7 @@ impl GitPane {
                             .when(file.status == TreeStatus::Deleted, |d| d.line_through())
                             .child(name.clone()),
                     )
-                    .children(confirm)
+                    .children(action)
                     .child(counts(file.added, file.removed, &t))
                     .tooltip(Tooltip::text(match &file.orig_path {
                         Some(old) => format!("{old} → {}", file.path),

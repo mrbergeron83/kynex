@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Git pane: inline hover Undo / Delete buttons with two-click confirmation on every changed file and folder (including staged changes), a Discard all action and Collapse / Expand all toggle in the file tree bar, and right-click actions to undo staged changes, discard unstaged or all changes, delete files from disk, open in editor, reveal in file manager, and copy relative paths (#578).
+
 ## [0.0.46] - 2026-12-10
 
 ### Fixed

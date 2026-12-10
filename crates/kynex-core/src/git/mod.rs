@@ -37,9 +37,13 @@ pub use diff::{
 };
 pub use hunk::{ChangeBlock, ChangeKind, compact_diff, extract_change_blocks};
 pub use log::{Commit, CommitDetail, HISTORY_PAGE, Ref, RefKind, commit_detail, log, more_history};
-pub use ops::{Sync, commit, discard, last_message, stage, stage_all, sync, unstage, unstage_all};
+pub use ops::{
+    Sync, commit, delete_file, discard, discard_all, last_message, stage, stage_all, sync, unstage, unstage_all,
+};
 pub use status::{Change, FileStatus, Head, Status, find_file, status};
-pub use tree::{Staged, Target, TreeFile, TreeRow, TreeStatus, files_of, stage_paths, tree_files, tree_rows};
+pub use tree::{
+    Staged, Target, TreeFile, TreeRow, TreeStatus, files_of, folder_paths, stage_paths, tree_files, tree_rows,
+};
 pub use word_diff::{compute_hunk_word_diffs, merge_spans};
 pub use worktree::{
     Worktree, add_worktree, add_worktree_from, adds_worktree, default_worktree_path, fill_worktrees, list_worktrees,

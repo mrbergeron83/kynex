@@ -289,6 +289,28 @@ impl GitPane {
         cx.notify();
     }
 
+    /// Collapses every folder in the selected worktree, or expands them all if all are collapsed.
+    pub(super) fn toggle_all_folders(&mut self, cx: &mut Context<Self>) {
+        let all = git::folder_paths(&self.files);
+        if all.is_empty() {
+            return;
+        }
+        let closed = self.closed.entry(self.selected.clone()).or_default();
+        if all.iter().all(|f| closed.contains(f)) {
+            closed.clear();
+        } else {
+            *closed = all;
+        }
+        self.rebuild();
+        cx.notify();
+    }
+
+    /// Whether every folder in the selected worktree is currently collapsed.
+    pub(super) fn all_folders_closed(&self) -> bool {
+        let all = git::folder_paths(&self.files);
+        !all.is_empty() && self.closed.get(&self.selected).is_some_and(|c| all.iter().all(|f| c.contains(f)))
+    }
+
     /// The selected worktree's folder name, for the bar (its branch is the picker below).
     fn name(&self) -> String {
         self.selected

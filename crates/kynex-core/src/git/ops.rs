@@ -41,16 +41,94 @@ fn no_head(err: &str) -> bool {
     err.contains("could not resolve HEAD") || err.contains("ambiguous argument 'HEAD'") || err.contains("bad revision")
 }
 
+/// Resolves a repo-relative path strictly inside `root`, rejecting traversal or absolute paths.
+fn safe_worktree_path(root: &Path, rel: &str) -> Result<std::path::PathBuf, String> {
+    let rel_path = Path::new(rel);
+    if rel.is_empty()
+        || rel_path.is_absolute()
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(format!("Refusing to modify unsafe path {rel}"));
+    }
+    Ok(root.join(rel_path))
+}
+
+/// Removes an untracked/new file or directory at repo-relative `rel` and prunes empty parent
+/// folders strictly inside `root`. Succeeds if already absent.
+fn remove_worktree_path(root: &Path, rel: &str) -> Result<(), String> {
+    let full = safe_worktree_path(root, rel)?;
+    match std::fs::symlink_metadata(&full) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("Couldn't inspect {rel}: {e}")),
+        Ok(meta) => {
+            let res = if meta.is_dir() { std::fs::remove_dir_all(&full) } else { std::fs::remove_file(&full) };
+            res.map_err(|e| format!("Couldn't delete {rel}: {e}"))?;
+        }
+    }
+    let mut cur = full.parent();
+    while let Some(dir) = cur {
+        if dir == root || !dir.starts_with(root) {
+            break;
+        }
+        if std::fs::remove_dir(dir).is_err() {
+            break;
+        }
+        cur = dir.parent();
+    }
+    Ok(())
+}
+
 /// Throws away a file's unstaged changes; an untracked file is deleted.
 /// Staged changes stay.
 pub fn discard(root: &Path, file: &FileStatus) -> Result<(), String> {
     match file.unstaged {
-        Some(Change::Untracked) => {
-            std::fs::remove_file(root.join(&file.path)).map_err(|e| format!("Couldn't delete {}: {e}", file.path))
-        }
+        Some(Change::Untracked) => remove_worktree_path(root, &file.path),
+        Some(Change::Conflicted) => Err(format!("Resolve conflicts in {} before discarding", file.path)),
         Some(_) => git(root, &["restore", "--worktree", "--", &file.path]).map(drop),
         None => Ok(()),
     }
+}
+
+/// Reverts both staged and unstaged changes of `file` back to `HEAD` (deleting untracked or
+/// newly added files, and restoring the original path of a staged rename).
+pub fn discard_all(root: &Path, file: &FileStatus) -> Result<(), String> {
+    if file.staged == Some(Change::Conflicted) || file.unstaged == Some(Change::Conflicted) {
+        return Err(format!("Resolve conflicts in {} before discarding", file.path));
+    }
+    match file.staged {
+        None => discard(root, file),
+        Some(Change::Added | Change::Copied) => {
+            unstage(root, std::slice::from_ref(&file.path))?;
+            remove_worktree_path(root, &file.path)
+        }
+        Some(Change::Renamed) => {
+            let mut to_unstage = vec![file.path.clone()];
+            if let Some(old) = &file.orig_path {
+                to_unstage.push(old.clone());
+            }
+            unstage(root, &to_unstage)?;
+            remove_worktree_path(root, &file.path)?;
+            if let Some(old) = &file.orig_path {
+                git(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", old]).map(drop)?;
+            }
+            Ok(())
+        }
+        Some(_) => git(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", &file.path]).map(drop),
+    }
+}
+
+/// Deletes `file` from the working tree on disk. If it is a newly added/copied staged file,
+/// it is also unstaged so it disappears cleanly; tracked files remain tracked as deleted.
+pub fn delete_file(root: &Path, file: &FileStatus) -> Result<(), String> {
+    if matches!(file.staged, Some(Change::Added | Change::Copied)) {
+        unstage(root, std::slice::from_ref(&file.path))?;
+    }
+    remove_worktree_path(root, &file.path)
 }
 
 /// Commits what's staged with `message`; `amend` rewrites the last commit
@@ -279,5 +357,80 @@ mod tests {
         let repo = Repo::new("cancel");
         assert_eq!(sync(&repo.0, Sync::Fetch, &AtomicBool::new(false)), Ok(()), "nothing to fetch from");
         assert_eq!(sync(&repo.0, Sync::Fetch, &AtomicBool::new(true)).unwrap_err(), super::super::CANCELLED);
+    }
+
+    #[test]
+    fn discard_all_reverts_staged_modified_deleted_added_renamed_and_prunes_dirs() {
+        let repo = Repo::new("discard-all");
+        let root = &repo.0;
+        for f in ["mod.txt", "del.txt", "old.txt"] {
+            repo.write(f, &format!("{f}\none\ntwo\n"));
+        }
+        stage_all(root).unwrap();
+        commit(root, "base", false).unwrap();
+
+        // Staged modification + extra unstaged edit (partly staged).
+        repo.write("mod.txt", "staged\n");
+        stage(root, &["mod.txt".into()]).unwrap();
+        repo.write("mod.txt", "unstaged\n");
+        // Staged deletion.
+        std::fs::remove_file(root.join("del.txt")).unwrap();
+        stage(root, &["del.txt".into()]).unwrap();
+        // Staged rename.
+        repo.git(&["mv", "old.txt", "new.txt"]);
+        // Staged newly added file in a new nested folder.
+        std::fs::create_dir_all(root.join("nested/sub")).unwrap();
+        repo.write("nested/sub/added.txt", "hi\n");
+        stage(root, &["nested/sub/added.txt".into()]).unwrap();
+        // Untracked file in another new nested folder.
+        std::fs::create_dir_all(root.join("fresh/deep")).unwrap();
+        repo.write("fresh/deep/u.txt", "u\n");
+
+        let st = status(root).unwrap();
+        for f in &st.files {
+            discard_all(root, f).unwrap();
+        }
+
+        assert!(status(root).unwrap().files.is_empty(), "everything reverted cleanly");
+        assert_eq!(std::fs::read_to_string(root.join("mod.txt")).unwrap(), "mod.txt\none\ntwo\n");
+        assert_eq!(std::fs::read_to_string(root.join("del.txt")).unwrap(), "del.txt\none\ntwo\n");
+        assert_eq!(std::fs::read_to_string(root.join("old.txt")).unwrap(), "old.txt\none\ntwo\n");
+        assert!(!root.join("new.txt").exists());
+        assert!(!root.join("nested").exists(), "empty parent folders pruned");
+        assert!(!root.join("fresh").exists(), "empty untracked parent folders pruned");
+    }
+
+    #[test]
+    fn delete_file_removes_tracked_and_staged_new_files_and_rejects_traversal() {
+        let repo = Repo::new("delete-file");
+        let root = &repo.0;
+        repo.write("keep.txt", "base\n");
+        stage_all(root).unwrap();
+        commit(root, "base", false).unwrap();
+
+        // Tracked modified file: delete_file removes it from disk so git shows it deleted.
+        repo.write("keep.txt", "edited\n");
+        let f = status(root).unwrap().files.into_iter().find(|f| f.path == "keep.txt").unwrap();
+        delete_file(root, &f).unwrap();
+        assert!(!root.join("keep.txt").exists());
+        let st = status(root).unwrap();
+        assert_eq!(st.files[0].unstaged, Some(Change::Deleted));
+
+        // Staged newly added file: delete_file unstages and deletes it completely.
+        repo.write("brand_new.txt", "hi\n");
+        stage(root, &["brand_new.txt".into()]).unwrap();
+        let f = status(root).unwrap().files.into_iter().find(|f| f.path == "brand_new.txt").unwrap();
+        delete_file(root, &f).unwrap();
+        assert!(!root.join("brand_new.txt").exists());
+        assert!(!status(root).unwrap().files.iter().any(|f| f.path == "brand_new.txt"));
+
+        // Traversal is refused.
+        let bad = FileStatus {
+            path: "../escape.txt".into(),
+            orig_path: None,
+            staged: None,
+            unstaged: Some(Change::Untracked),
+        };
+        assert!(delete_file(root, &bad).is_err());
     }
 }
