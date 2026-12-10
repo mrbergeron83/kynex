@@ -249,6 +249,13 @@ impl TextInput {
         cx.notify();
     }
 
+    /// Selects the whole contents of the field (e.g. when opening an inline rename box).
+    pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.selected_range = 0..self.content.len();
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     pub fn is_focused(&self, window: &Window) -> bool {
         self.focus_handle.is_focused(window)
     }

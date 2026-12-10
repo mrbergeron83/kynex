@@ -159,9 +159,12 @@ impl ClaudePane {
             }))
     }
 
-    /// Esc by default: closes the pane's menu first, then stops a running reply.
-    /// Otherwise the key goes on to whoever else wants it.
-    fn interrupt_action(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
+    /// Esc by default: cancels an open rename first, then closes the pane's menu, then
+    /// stops a running reply. Otherwise the key goes on to whoever else wants it.
+    fn interrupt_action(&mut self, _: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_rename(window, cx) {
+            return;
+        }
         if self.close_menu(cx) {
             return;
         }

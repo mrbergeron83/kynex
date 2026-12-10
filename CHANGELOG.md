@@ -9,6 +9,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 - Git pane: replace 3-second polling loops with filtered OS working-tree file signals (`WorktreeWatch`), add FIFO queueing and optimistic stage/unstage updates so rapid clicks respond immediately without dropping, batch multi-file discard/delete into single git calls, parallelize and load the Branches tab in two phases (local branches immediately, GitHub PR/ruleset metadata asynchronously without per-branch API calls when no active rulesets exist), share status between `GitPane` and `GitView`, cache folder tree metadata, and move diff syntax/word-diff preparation off the UI thread (#582).
 
+### Fixed
+
+- Session renaming: restore double-click inline rename and custom title display in Claude chat's session header, add double-click rename and a right-click "Rename session" action to agent pane headers, allow renaming live/fresh sessions in the Sessions and Agents panels (and via F2), and sync renamed titles immediately across headers, sidebar, and `knx session rename` (#580).
+
 ## [0.0.46] - 2026-12-10
 
 ### Added

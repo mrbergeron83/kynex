@@ -15,6 +15,8 @@ pub struct ClaudeChatConfig {
     pub fork_from: Option<String>,
     /// The title it had, kept with the pane: a resumed session keeps it.
     pub title: Option<String>,
+    /// The custom name given by the user in `sessions.json`, if any.
+    pub given_name: Option<String>,
     /// The history of `workspace`, shared with the other panes on it.
     pub history: super::SharedHistory,
     pub launch: Launch,
@@ -32,6 +34,8 @@ pub enum ClaudeChatEvent {
     },
     SessionId(String),
     TitleChanged(String),
+    /// User renamed this session from the pane's session header (blank clears the custom name).
+    Rename(String),
     TurnFinished,
     ForkRequested {
         from_session_id: String,

@@ -169,9 +169,9 @@ impl KynexApp {
         self.folder_of_listed(id).ok_or_else(|| format!("no session {id} found"))
     }
 
-    pub(super) fn control_session_rename(&mut self, id: &str, title: &str) -> Answer {
+    pub(super) fn control_session_rename(&mut self, id: &str, title: &str, cx: &mut Context<Self>) -> Answer {
         let cwd = self.session_folder(id)?;
-        self.edit_groups(&cwd, |g| g.rename(id, title));
+        self.apply_session_rename(&cwd, id, title, cx);
         Ok(json!({ "renamed": id, "title": title.trim() }))
     }
 

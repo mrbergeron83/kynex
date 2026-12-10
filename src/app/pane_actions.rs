@@ -227,6 +227,12 @@ impl KynexApp {
             items.push(Self::menu_action(1, "Split down".into(), cx, split(Axis::Column)));
         }
         if is_agent && has_provider {
+            items.push(Self::menu_action(
+                49,
+                "Rename session".into(),
+                cx,
+                Box::new(move |this, window, cx| this.start_pane_rename(pane, window, cx)),
+            ));
             let restart_label =
                 if t.content(pane) == Some(Content::ClaudeChat) { "Restart session" } else { "Restart CLI" };
             items.push(Self::menu_action(
