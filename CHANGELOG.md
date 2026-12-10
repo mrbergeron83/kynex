@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.45] - 2026-12-09
+
 ### Fixed
 
 - Claude chat: unwrap Bash `NAME=$(...)` command substitutions, PowerShell `$var = (...)` subexpressions, and quoted assignments when extracting auto-mode allow rules, and suppress duplicate `Task failed` notices for foreground tool calls (#570).
@@ -1136,7 +1138,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.44...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.45...HEAD
+[0.0.45]: https://github.com/mrbergeron83/kynex/compare/v0.0.44...v0.0.45
 [0.0.44]: https://github.com/mrbergeron83/kynex/compare/v0.0.43...v0.0.44
 [0.0.43]: https://github.com/mrbergeron83/kynex/compare/v0.0.42...v0.0.43
 [0.0.42]: https://github.com/mrbergeron83/kynex/compare/v0.0.41...v0.0.42
