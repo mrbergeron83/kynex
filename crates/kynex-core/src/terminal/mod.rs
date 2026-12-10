@@ -227,6 +227,8 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     pty: EventLoopSender,
     shared: Arc<Shared>,
+    /// Process-tree guard for the PTY child so stopping/dropping ends the CLI and its children.
+    child: Mutex<Option<crate::process::PtyChild>>,
     /// The matches of the last find, tinted in snapshots.
     find: Mutex<Option<search::FindState>>,
     size: Size,
@@ -319,6 +321,19 @@ impl Terminal {
         }
         let pty = tty::new(&options, window_size(size), 0)
             .map_err(|e| format!("Couldn't start {}: {e}", shell.program.display()))?;
+        #[cfg(windows)]
+        let child = {
+            let watcher = pty.child_watcher();
+            // SAFETY: `pty` is still alive on this stack frame, so `raw_handle()` is open.
+            unsafe {
+                crate::process::PtyChild::from_raw_handle(
+                    watcher.raw_handle(),
+                    watcher.pid().map(std::num::NonZeroU32::get),
+                )
+            }
+        };
+        #[cfg(unix)]
+        let child = crate::process::PtyChild::from_pid(pty.child().id());
         let reply_pty = pty_slot.clone();
         let reply: kitty::ReplyFn = Arc::new(move |bytes| {
             if let Some(tx) = reply_pty.get() {
@@ -341,6 +356,7 @@ impl Terminal {
             term,
             pty: sender,
             shared,
+            child: Mutex::new(Some(child)),
             find: Mutex::new(None),
             size,
             cell_px,
@@ -628,11 +644,21 @@ impl Terminal {
     pub fn selection_text(&self) -> Option<String> {
         self.term.lock().selection_to_string().filter(|s| !s.is_empty())
     }
+    /// Terminates the PTY child process tree and shuts down its event loop. Idempotent.
+    pub fn kill(&self) {
+        let exited = self.exited();
+        if let Ok(mut guard) = self.child.lock()
+            && let Some(mut child) = guard.take()
+        {
+            child.kill(exited);
+        }
+        let _ = self.pty.send(Msg::Shutdown);
+    }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        let _ = self.pty.send(Msg::Shutdown);
+        self.kill();
     }
 }
 
@@ -852,5 +878,45 @@ mod tests {
         term.run_marked("echo again;", 4);
         assert_eq!(exit(4), 0);
         assert!(!term.title().unwrap_or_default().contains("knx-done"));
+    }
+
+    #[test]
+    fn killing_a_terminal_terminates_its_child_process() {
+        let spec = if cfg!(windows) {
+            ShellSpec {
+                kind: ShellKind::PowerShell,
+                program: PathBuf::from("cmd.exe"),
+                args: vec!["/c".into(), "ping -n 30 127.0.0.1 >nul".into()],
+                env: Vec::new(),
+                env_remove: Vec::new(),
+                title: None,
+                history: None,
+            }
+        } else {
+            ShellSpec {
+                kind: ShellKind::Bash,
+                program: PathBuf::from("sh"),
+                args: vec!["-c".into(), "sleep 30".into()],
+                env: Vec::new(),
+                env_remove: Vec::new(),
+                title: None,
+                history: None,
+            }
+        };
+        let term = spawn(spec);
+        let pid = term.child.lock().unwrap().as_ref().and_then(crate::process::PtyChild::pid).unwrap();
+        term.kill();
+
+        let spid = sysinfo::Pid::from_u32(pid);
+        let mut sys = sysinfo::System::new().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[spid]), true);
+            if sys.process(spid).is_none() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "PTY child {pid} stayed alive after Terminal::kill");
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 }

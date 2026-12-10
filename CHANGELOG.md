@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Antigravity (`agy`) `/swarm` sessions: parked swarm workers and daemon monitor ticks no longer leave the session stuck as `Working`, stopping or deleting a live CLI session terminates its process tree immediately (and retries brief Windows `.db` file locks on delete), exited mounted CLIs clear their `Working` state, and live sessions in the Sessions panel now expose a hover Stop button (#574).
+
 ## [0.0.45] - 2026-12-09
 
 ### Fixed

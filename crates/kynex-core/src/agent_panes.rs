@@ -211,6 +211,10 @@ pub struct Tracker {
 /// Looks in a row without the working text before a turn counts as over on screen-only CLIs.
 pub const QUIET_LOOKS: u8 = 3;
 
+/// Quiet screen ticks before a hooked parent parked with `fullyIdle: false` and zero active
+/// subagents (e.g. an Antigravity `/swarm` whose workers are asleep on the board) settles to idle.
+pub const BG_QUIET_LOOKS: u8 = 6;
+
 fn subagent_summary(count: usize, action: Option<&str>) -> String {
     match (count, action) {
         (0 | 1, Some(a)) => format!("Subagent · {a}"),
@@ -255,6 +259,19 @@ impl Tracker {
         }
     }
 
+    /// Resets live working/blocked state when the underlying CLI process exits.
+    pub fn on_exit(&mut self) -> bool {
+        let was = self.state;
+        self.parent_working = false;
+        self.parent_waiting_bg = false;
+        self.active_subagents.clear();
+        self.screen_blocked = false;
+        self.quiet = 0;
+        self.detail.clear();
+        self.state = AgentState::Idle;
+        was != AgentState::Idle
+    }
+
     /// Applies an authoritative native hook event. `looking` is whether the user is currently
     /// focused on this pane in the active window.
     pub fn on_hook(&mut self, report: &HookReport, looking: bool) -> AgentState {
@@ -284,7 +301,8 @@ impl Tracker {
                         || self.parent_waiting_bg
                         || !self.active_subagents.is_empty()
                         || matches!(self.state, AgentState::Working | AgentState::NeedsYou)
-                        || report.state == Some(HookState::Done);
+                        || report.state == Some(HookState::Done)
+                        || report.background;
                     if is_child {
                         self.known_subagents.insert(id.to_string());
                     }
@@ -358,7 +376,11 @@ impl Tracker {
     }
 
     fn apply_subagent_hook(&mut self, sid: Option<&str>, report: &HookReport, looking: bool) {
-        match report.state {
+        // A subagent/swarm worker that ends its turn with `fullyIdle: false` (e.g. parked on
+        // `swarm_wait` or a daemon monitor cron) has stopped working for now — treat it as Done
+        // rather than re-inserting it into `active_subagents`.
+        let effective = if report.background { Some(HookState::Done) } else { report.state };
+        match effective {
             Some(HookState::Idle) => {
                 // Subagent `SessionStart`: it just spawned; keep the pane Working and count it.
                 if let Some(id) = sid {
@@ -407,7 +429,11 @@ impl Tracker {
                     if self.state == AgentState::Idle {
                         self.detail.clear();
                     } else {
-                        self.detail = report.detail.clone().unwrap_or_else(|| "Finished".into());
+                        self.detail = if report.background {
+                            "Finished".into()
+                        } else {
+                            report.detail.clone().unwrap_or_else(|| "Finished".into())
+                        };
                     }
                 }
             }
@@ -416,12 +442,14 @@ impl Tracker {
     }
 
     /// Updates state from a periodic screen scan. When native hooks have reported for this
-    /// pane, screen scanning only catches `NeedsYou` permission prompts (e.g. `agy`) and
-    /// clears `Done` when focused, leaving hook transitions authoritative.
+    /// pane, screen scanning only catches `NeedsYou` permission prompts (e.g. `agy`), settles
+    /// a parent parked with `fullyIdle: false` once no subagents are active and the screen stays
+    /// quiet, and clears `Done` when focused, leaving hook transitions authoritative.
     pub fn update(&mut self, seen: Seen, looking: bool) -> AgentState {
         if self.hooked {
             if seen == Seen::Blocked {
                 self.screen_blocked = true;
+                self.quiet = 0;
                 self.state = AgentState::NeedsYou;
                 if self.detail.is_empty() {
                     self.detail = "Wants you".into();
@@ -431,6 +459,28 @@ impl Tracker {
                 if self.state == AgentState::NeedsYou {
                     self.state = if seen == Seen::Working { AgentState::Working } else { AgentState::Idle };
                 }
+            } else if !self.parent_working
+                && self.parent_waiting_bg
+                && self.active_subagents.is_empty()
+                && self.state == AgentState::Working
+            {
+                if seen == Seen::Quiet {
+                    self.quiet = self.quiet.saturating_add(1);
+                    if self.quiet >= BG_QUIET_LOOKS {
+                        self.parent_waiting_bg = false;
+                        self.quiet = 0;
+                        self.state = if looking { AgentState::Idle } else { AgentState::Done };
+                        if self.state == AgentState::Idle {
+                            self.detail.clear();
+                        } else {
+                            self.detail = "Finished".into();
+                        }
+                    }
+                } else {
+                    self.quiet = 0;
+                }
+            } else {
+                self.quiet = 0;
             }
             if looking && self.state == AgentState::Done {
                 self.state = AgentState::Idle;
@@ -700,6 +750,86 @@ mod tests {
 
         let out = t.on_hook_for("agy", &hook(r#"{"hookEventName":"PreInvocation","conversationId":"sub-1"}"#), false);
         assert_eq!(out, HookOutcome { state: AgentState::NeedsYou, session_id: None });
+    }
+
+    #[test]
+    fn agy_swarm_parked_workers_and_monitor_settle_to_idle() {
+        let mut t = Tracker::default();
+        let hook = |json: &str| crate::hooks::parse_payload("agy", None, json);
+
+        // Coordinator starts a swarm and spawns a worker + stall monitor.
+        t.on_hook_for("agy", &hook(r#"{"hookEventName":"SessionStart","conversationId":"coord"}"#), true);
+        t.on_hook_for("agy", &hook(r#"{"hookEventName":"PreInvocation","conversationId":"coord"}"#), true);
+        t.on_hook_for("agy", &hook(r#"{"hookEventName":"SessionStart","conversationId":"worker-1"}"#), true);
+        t.on_hook_for("agy", &hook(r#"{"hookEventName":"SessionStart","conversationId":"monitor"}"#), true);
+
+        // Coordinator yields with `fullyIdle: false` while swarm workers are running.
+        let out = t.on_hook_for(
+            "agy",
+            &hook(r#"{"hookEventName":"Stop","conversationId":"coord","terminationReason":"NO_TOOL_CALL","fullyIdle":false}"#),
+            true,
+        );
+        assert_eq!(out, HookOutcome { state: AgentState::Working, session_id: None });
+
+        // While a worker is actively running, quiet screen ticks must not prematurely end Working.
+        for _ in 0..(BG_QUIET_LOOKS + 4) {
+            assert_eq!(t.update(Seen::Quiet, true), AgentState::Working);
+        }
+
+        // Both worker and monitor park on `swarm_wait` / daemon cron (`Stop` with `fullyIdle: false`).
+        let out = t.on_hook_for(
+            "agy",
+            &hook(r#"{"hookEventName":"Stop","conversationId":"worker-1","terminationReason":"NO_TOOL_CALL","fullyIdle":false}"#),
+            true,
+        );
+        assert_eq!(out, HookOutcome { state: AgentState::Working, session_id: None });
+        assert_eq!(t.detail(), "Running subagent");
+
+        let out = t.on_hook_for(
+            "agy",
+            &hook(r#"{"hookEventName":"Stop","conversationId":"monitor","terminationReason":"NO_TOOL_CALL","fullyIdle":false}"#),
+            true,
+        );
+        assert_eq!(out, HookOutcome { state: AgentState::Working, session_id: None });
+
+        // Once all workers are parked and the screen stays quiet, the swarm settles to Idle.
+        for _ in 1..BG_QUIET_LOOKS {
+            assert_eq!(t.update(Seen::Quiet, true), AgentState::Working);
+        }
+        assert_eq!(t.update(Seen::Quiet, true), AgentState::Idle);
+
+        // Later, the monitor ticks on its cron, checks the board, and parks again (`fullyIdle: false`):
+        // it never hijacks primary_session and returns to Idle/Done when parked.
+        let out = t.on_hook_for("agy", &hook(r#"{"hookEventName":"PreInvocation","conversationId":"monitor"}"#), false);
+        assert_eq!(out, HookOutcome { state: AgentState::Working, session_id: None });
+        let out = t.on_hook_for(
+            "agy",
+            &hook(r#"{"hookEventName":"Stop","conversationId":"monitor","terminationReason":"NO_TOOL_CALL","fullyIdle":false}"#),
+            false,
+        );
+        assert_eq!(out, HookOutcome { state: AgentState::Done, session_id: None });
+        assert_eq!(t.detail(), "Finished");
+
+        // An unknown worker sending `Stop(fullyIdle: false)` while idle never hijacks primary_session.
+        assert!(t.mark_seen());
+        let out = t.on_hook_for(
+            "agy",
+            &hook(r#"{"hookEventName":"Stop","conversationId":"worker-2","terminationReason":"NO_TOOL_CALL","fullyIdle":false}"#),
+            true,
+        );
+        assert_eq!(out, HookOutcome { state: AgentState::Idle, session_id: None });
+    }
+
+    #[test]
+    fn tracker_on_exit_clears_working_and_blocked_state() {
+        let mut t = Tracker::default();
+        let hook = |json: &str| crate::hooks::parse_payload("agy", None, json);
+        t.on_hook_for("agy", &hook(r#"{"hookEventName":"PreInvocation","conversationId":"coord"}"#), true);
+        assert_eq!(t.state(), AgentState::Working);
+        assert!(t.on_exit());
+        assert_eq!(t.state(), AgentState::Idle);
+        assert!(t.detail().is_empty());
+        assert!(!t.on_exit());
     }
 
     #[test]

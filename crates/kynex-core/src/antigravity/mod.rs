@@ -84,15 +84,61 @@ pub fn readable() -> bool {
 
 /// Deletes conversation `id` from `agy`'s records, with its working folder. `false` when none.
 pub fn delete(id: &str) -> Result<bool, String> {
-    let Some(db) = conversation_file(id) else { return Ok(false) };
-    std::fs::remove_file(&db).map_err(|e| format!("couldn't delete {}: {e}", db.display()))?;
-    for extra in ["db-shm", "db-wal"] {
-        let _ = std::fs::remove_file(db.with_extension(extra));
+    let Some(h) = home() else { return Ok(false) };
+    delete_in(&h, id)
+}
+
+fn delete_in(home: &std::path::Path, id: &str) -> Result<bool, String> {
+    if id.is_empty() || id.contains(['/', '\\', '.']) {
+        return Ok(false);
     }
-    if let Some(h) = home() {
-        let _ = std::fs::remove_dir_all(h.join("brain").join(id));
+    let db = home.join("conversations").join(format!("{id}.db"));
+    if !db.is_file() {
+        return Ok(false);
+    }
+    remove_file_retrying(&db).map_err(|e| format!("couldn't delete {}: {e}", db.display()))?;
+    for extra in ["db-shm", "db-wal"] {
+        let _ = remove_file_retrying(&db.with_extension(extra));
+    }
+    let brain = home.join("brain").join(id);
+    if brain.exists() {
+        let _ = remove_dir_retrying(&brain);
     }
     Ok(true)
+}
+
+fn is_transient_lock(err: &std::io::Error) -> bool {
+    err.kind() == std::io::ErrorKind::PermissionDenied || matches!(err.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn remove_file_retrying(path: &std::path::Path) -> std::io::Result<()> {
+    const ATTEMPTS: usize = 20;
+    for attempt in 0..ATTEMPTS {
+        match std::fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt + 1 < ATTEMPTS && is_transient_lock(&e) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn remove_dir_retrying(path: &std::path::Path) -> std::io::Result<()> {
+    const ATTEMPTS: usize = 10;
+    for attempt in 0..ATTEMPTS {
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if attempt + 1 < ATTEMPTS && is_transient_lock(&e) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -106,5 +152,37 @@ mod tests {
         assert!(env.iter().any(|(k, v)| *k == "AGY_LLM_GATEWAY_WIRE_PROTOCOL" && v == "openai"));
         assert!(env.iter().any(|(k, v)| *k == "AGY_LLM_GATEWAY_API_KEY" && v == "sk-or-test"));
         assert!(!env.iter().any(|(k, _)| *k == "AGY_CLI_DISABLE_AUTO_UPDATE"));
+    }
+
+    #[test]
+    fn delete_removes_db_sidecars_and_brain_dir_even_after_brief_lock() {
+        let dir = std::env::temp_dir().join(format!("kynex-agy-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let convs = dir.join("conversations");
+        let brain = dir.join("brain").join("conv-1");
+        std::fs::create_dir_all(&convs).unwrap();
+        std::fs::create_dir_all(&brain).unwrap();
+        let db = convs.join("conv-1.db");
+        std::fs::write(&db, b"sqlite").unwrap();
+        std::fs::write(convs.join("conv-1.db-wal"), b"wal").unwrap();
+        std::fs::write(convs.join("conv-1.db-shm"), b"shm").unwrap();
+        std::fs::write(brain.join("note.md"), b"hi").unwrap();
+
+        // Hold the file briefly on another thread (simulating agy.exe shutting down on Windows).
+        let locked = std::fs::File::open(&db).unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            drop(locked);
+        });
+
+        assert!(delete_in(&dir, "conv-1").unwrap());
+        releaser.join().unwrap();
+        assert!(!db.exists());
+        assert!(!convs.join("conv-1.db-wal").exists());
+        assert!(!convs.join("conv-1.db-shm").exists());
+        assert!(!brain.exists());
+        assert!(!delete_in(&dir, "conv-1").unwrap());
+        assert!(!delete_in(&dir, "../escape").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

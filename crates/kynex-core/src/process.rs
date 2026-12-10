@@ -117,6 +117,84 @@ fn kill_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+/// Ends a PTY's child process (and anything it spawned) when dropped or killed.
+///
+/// On Windows, the child is assigned to a per-terminal job object (`KILL_ON_JOB_CLOSE`) so
+/// closing it terminates the whole process tree immediately — preventing `ClosePseudoConsole`
+/// from leaving behind CLIs/MCP servers or blocking on buffered output. On Unix, the PTY child
+/// heads its own session/process group, which receives `SIGHUP` + `SIGKILL`.
+pub struct PtyChild {
+    #[cfg(windows)]
+    job: Option<windows::Job>,
+    pid: Option<u32>,
+}
+
+impl PtyChild {
+    /// Attaches to a newly spawned Windows PTY child handle before the PTY is moved into its
+    /// event loop. Does not take ownership of `raw_handle`.
+    ///
+    /// # Safety
+    /// `raw_handle` must be a valid open Windows process handle for the duration of this call.
+    #[cfg(windows)]
+    pub unsafe fn from_raw_handle(raw_handle: *mut std::ffi::c_void, pid: Option<u32>) -> Self {
+        let job = unsafe { windows::Job::holding_raw(raw_handle) };
+        Self { job, pid }
+    }
+
+    /// Tracks a newly spawned Unix PTY child (process-group leader) by PID.
+    #[cfg(unix)]
+    pub fn from_pid(pid: u32) -> Self {
+        Self { pid: (pid > 1).then_some(pid) }
+    }
+
+    /// The child's OS process ID, while still tracked.
+    #[cfg(test)]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// Terminates the PTY child process tree immediately. Idempotent.
+    /// Pass `already_exited = true` when the child is already known to have exited so a
+    /// fallback PID kill never signals a recycled PID.
+    pub fn kill(&mut self, already_exited: bool) {
+        #[cfg(windows)]
+        {
+            let had_job = self.job.take().is_some();
+            let pid = self.pid.take();
+            if !had_job
+                && !already_exited
+                && let Some(pid) = pid
+            {
+                windows::terminate_pid(pid);
+            }
+        }
+        #[cfg(unix)]
+        {
+            let Some(pid) = self.pid.take() else { return };
+            if already_exited || pid <= 1 {
+                return;
+            }
+            if let Ok(pgid) = libc::pid_t::try_from(pid) {
+                // SAFETY: `pgid > 1`, so `-pgid` targets only the PTY child's process group.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGHUP);
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = (already_exited, self.pid.take());
+        }
+    }
+}
+
+impl Drop for PtyChild {
+    fn drop(&mut self) {
+        self.kill(false);
+    }
+}
+
 /// Starts `cmd` as an app of its own that outlives Kynex (an editor, a file
 /// manager): out of Kynex's job on Windows, plain `spawn` elsewhere.
 pub fn detach(cmd: &mut Command) -> std::io::Result<Child> {
@@ -143,7 +221,7 @@ mod windows {
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_BREAKAWAY_OK, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
     };
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
     pub fn kill_on_exit() -> Result<(), String> {
         let err = |what: &str| format!("Couldn't {what}: {}", std::io::Error::last_os_error());
@@ -181,7 +259,16 @@ mod windows {
         /// nest inside Kynex's own. `None` if Windows refuses.
         pub fn holding(child: &std::process::Child) -> Option<Self> {
             use std::os::windows::io::AsRawHandle;
-            // SAFETY: plain Win32 calls; `child`'s handle is open while it's borrowed.
+            // SAFETY: `child`'s handle is open while it's borrowed.
+            unsafe { Self::holding_raw(child.as_raw_handle()) }
+        }
+
+        /// Same as [`Self::holding`] for a raw process handle we don't own.
+        ///
+        /// # Safety
+        /// `handle` must be a valid open Windows process handle for the duration of this call.
+        pub unsafe fn holding_raw(handle: *mut std::ffi::c_void) -> Option<Self> {
+            // SAFETY: plain Win32 calls; `handle` is valid per caller contract.
             unsafe {
                 let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
                 if job.is_null() {
@@ -196,7 +283,18 @@ mod windows {
                     (&raw const info).cast(),
                     size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
                 );
-                (set != 0 && AssignProcessToJobObject(job.0 as _, child.as_raw_handle()) != 0).then_some(job)
+                (set != 0 && AssignProcessToJobObject(job.0 as _, handle) != 0).then_some(job)
+            }
+        }
+    }
+
+    pub fn terminate_pid(pid: u32) {
+        // SAFETY: plain Win32 calls on a local handle we open and immediately close.
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                let _ = TerminateProcess(handle, 1);
+                windows_sys::Win32::Foundation::CloseHandle(handle);
             }
         }
     }

@@ -279,7 +279,12 @@ impl KynexApp {
             return self.stop_claude_chat(agent_id, window, cx);
         }
         let mounted = self.pane_showing_agent(agent_id);
-        let cwd = self.agent_instances.remove(&agent_id).map(|a| a.cwd);
+        let cwd = self.agent_instances.remove(&agent_id).map(|inst| {
+            if let Some(view) = inst.view {
+                view.update(cx, |v, _| v.stop());
+            }
+            inst.cwd
+        });
         self.clear_agent_alert(agent_id, cx);
         if let Some(pane) = mounted {
             self.pane_agents.remove(&pane);
@@ -527,7 +532,11 @@ impl KynexApp {
             return self.reset_agent_pane_to_picker(pane, window, cx);
         };
         if let Some(old_id) = self.pane_agents.remove(&pane) {
-            self.agent_instances.remove(&old_id);
+            if let Some(inst) = self.agent_instances.remove(&old_id)
+                && let Some(view) = inst.view
+            {
+                view.update(cx, |v, _| v.stop());
+            }
             self.clear_agent_alert(old_id, cx);
         }
         self.stop_pane_claude_chat(pane, cx);
@@ -608,7 +617,11 @@ impl KynexApp {
         let gone: Vec<AgentId> =
             self.agent_instances.values().filter(|a| same_folder(&a.cwd, cwd)).map(|a| a.id).collect();
         for id in gone {
-            self.agent_instances.remove(&id);
+            if let Some(inst) = self.agent_instances.remove(&id)
+                && let Some(view) = inst.view
+            {
+                view.read(cx).kill();
+            }
             self.clear_agent_alert(id, cx);
             self.pane_agents.retain(|_, v| *v != id);
         }
@@ -735,9 +748,23 @@ impl KynexApp {
             let Some(provider_id) = provider_id else { continue };
             let Some(view) = view else { continue };
 
-            // Auto-prune parked instances whose CLI process exited cleanly.
-            if mounted.is_none() && !starting && view.read(cx).exited() {
-                exited_parked.push(agent_id);
+            // Auto-prune parked instances whose CLI process exited cleanly, and clear stuck
+            // Working/NeedsYou state if a mounted CLI exited (e.g. `/exit` during a swarm).
+            if !starting && view.read(cx).exited() {
+                if mounted.is_none() {
+                    exited_parked.push(agent_id);
+                } else if let Some((was, cleared)) = self.agent_instances.get_mut(&agent_id).map(|inst| {
+                    let was = inst.tracker.state();
+                    let cleared = inst.tracker.on_exit();
+                    (was, cleared)
+                }) && cleared
+                {
+                    changed = true;
+                    let event_pane = mounted.unwrap_or(agent_id);
+                    self.agent_event(event_pane, &provider_id, was, AgentState::Idle);
+                    self.clear_agent_alert(agent_id, cx);
+                    self.reread_sessions();
+                }
                 continue;
             }
 
