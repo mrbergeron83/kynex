@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Session renaming: restore double-click inline rename and custom title display in Claude chat's session header, add double-click rename and a right-click "Rename session" action to agent pane headers, allow renaming live/fresh sessions in the Sessions and Agents panels (and via F2), and sync renamed titles immediately across headers, sidebar, and `knx session rename` (#580).
+
 ## [0.0.46] - 2026-12-10
 
 ### Added

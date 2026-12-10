@@ -294,9 +294,10 @@ impl KynexApp {
         cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.fold_worktree_tabs(cx))).detach();
 
         let group_name = cx.new(|cx| TextInput::new(cx).placeholder("Name"));
-        cx.subscribe(&group_name, |this, _, ev, cx| {
+        cx.subscribe_in(&group_name, window, |this, _, ev, window, cx| {
             if let InputEvent::Submit = ev {
                 this.commit_rename(cx);
+                this.focus_input(window, cx);
             }
         })
         .detach();

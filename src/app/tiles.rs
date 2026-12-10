@@ -40,7 +40,9 @@ impl KynexApp {
         if let Some(&agent_id) = self.pane_agents.get(&id).or_else(|| self.pane_claude.get(&id)) {
             self.mark_agent_seen(agent_id, cx);
         }
-        self.focus_input(window, cx);
+        if !self.is_renaming_pane(id) {
+            self.focus_input(window, cx);
+        }
         cx.notify();
     }
 

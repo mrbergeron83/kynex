@@ -35,8 +35,8 @@ pub enum Menu {
     Workspace(PathBuf),
     /// A pane's right-click menu.
     Pane(PaneId),
-    /// A row of the Agents pane's right-click menu.
-    Running(PaneId),
+    /// A live session's right-click menu (`bool` = opened from Sessions tree vs Agents pane).
+    Running(PaneId, bool),
     /// The workspace picker (`prefix w`).
     Workspaces,
     /// The older layouts of this workspace (`prefix s`).
@@ -311,7 +311,7 @@ impl KynexApp {
             Menu::SessionsPanel => items = self.sessions_panel_menu_items(cx),
             Menu::AddWorkspace => items = self.add_workspace_menu_items(cx),
             Menu::Pane(pane) => items = self.pane_menu_items(*pane, cx),
-            Menu::Running(pane) => items = self.running_menu_items(*pane, cx),
+            Menu::Running(pane, in_sessions) => items = self.running_menu_items(*pane, *in_sessions, cx),
             Menu::Workspaces => {
                 let list = match self.workspace_project() {
                     Some(project) => self.workspaces_of(&project, cx),
