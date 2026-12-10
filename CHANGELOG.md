@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.46] - 2026-12-10
+
 ### Fixed
 
 - Antigravity (`agy`) `/swarm` sessions: parked swarm workers and daemon monitor ticks no longer leave the session stuck as `Working`, stopping or deleting a live CLI session terminates its process tree immediately (and retries brief Windows `.db` file locks on delete), exited mounted CLIs clear their `Working` state, and live sessions in the Sessions panel now expose a hover Stop button (#574).
@@ -1142,7 +1144,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.45...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.46...HEAD
+[0.0.46]: https://github.com/mrbergeron83/kynex/compare/v0.0.45...v0.0.46
 [0.0.45]: https://github.com/mrbergeron83/kynex/compare/v0.0.44...v0.0.45
 [0.0.44]: https://github.com/mrbergeron83/kynex/compare/v0.0.43...v0.0.44
 [0.0.43]: https://github.com/mrbergeron83/kynex/compare/v0.0.42...v0.0.43
