@@ -133,21 +133,38 @@ fn extract_command_prefix(segment: &str) -> Option<(String, String)> {
     if s.is_empty() || s.starts_with('#') {
         return None;
     }
-    // Strip PowerShell `$var = <cmd>` assignment prefix when the RHS is a command.
+    // Strip PowerShell `$var = <cmd>` assignment prefix when the RHS is a command
+    // (unwrapping one leading `$(` or `(` subexpression if present).
     if let Some(rhs) = strip_ps_assignment(s) {
-        s = rhs.trim_start();
+        s = unwrap_subexpr(rhs.trim_start());
     }
-    // Strip leading Bash `VAR=val` env prefixes and wrapper keywords (`then`, `do`, `else`).
-    let mut words = s.split_whitespace().peekable();
+    // Strip leading wrapper keywords (`then`, `do`, `else`, `env`) and Bash
+    // `NAME=value` assignments (unwrapping `NAME=$(<cmd>` command substitutions
+    // and skipping quoted values intact so words inside quotes are never read
+    // as commands).
     loop {
-        let &tok = words.peek()?;
-        if is_bash_assignment(tok) || matches!(tok.to_ascii_lowercase().as_str(), "then" | "do" | "else" | "env") {
-            words.next();
+        s = s.trim_start();
+        if s.is_empty() {
+            return None;
+        }
+        if let Some(rest) = strip_leading_wrapper(s) {
+            s = rest;
             continue;
         }
-        break;
+        match strip_bash_assignment(s) {
+            BashAssign::CommandSub(inner) => {
+                s = inner;
+                continue;
+            }
+            BashAssign::EnvPrefix(rest) => {
+                s = rest;
+                continue;
+            }
+            BashAssign::None => break,
+        }
     }
-    let raw_prog = words.next()?;
+    let mut words = s.split_whitespace();
+    let raw_prog = words.next()?.trim_end_matches([')', '`']);
     if !is_program_token(raw_prog) {
         return None;
     }
@@ -159,6 +176,7 @@ fn extract_command_prefix(segment: &str) -> Option<(String, String)> {
     let max_sub = max_subcommands(&prog);
     if max_sub > 0 {
         for tok in words {
+            let tok = tok.trim_end_matches([')', '`']);
             if !is_subcommand_token(tok) {
                 break;
             }
@@ -175,6 +193,74 @@ fn extract_command_prefix(segment: &str) -> Option<(String, String)> {
     Some((prog, prefix.join(" ")))
 }
 
+/// Unwraps a single leading `$(` or `(` (e.g. PowerShell `$r = (az ...)`).
+fn unwrap_subexpr(s: &str) -> &str {
+    s.strip_prefix("$(").or_else(|| s.strip_prefix('(')).map_or(s, str::trim_start)
+}
+
+/// Strips one leading shell wrapper word (`then`, `do`, `else`, `env`) when
+/// followed by whitespace.
+fn strip_leading_wrapper(s: &str) -> Option<&str> {
+    let end = s.find(char::is_whitespace)?;
+    let word = &s[..end];
+    matches!(word.to_ascii_lowercase().as_str(), "then" | "do" | "else" | "env").then_some(&s[end..])
+}
+
+enum BashAssign<'a> {
+    None,
+    /// `NAME=$(<cmd>...)` or `NAME="$(<cmd>...)` — analyze the inner command.
+    CommandSub(&'a str),
+    /// `NAME=val <rest>` — skip the entire assignment value (respecting quotes) and continue on `<rest>`.
+    EnvPrefix(&'a str),
+}
+
+/// Inspects a leading Bash `NAME=value` assignment without splitting inside quotes.
+fn strip_bash_assignment(s: &str) -> BashAssign<'_> {
+    let bytes = s.as_bytes();
+    let name_len = bytes.iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+    if name_len == 0 || !bytes[0].is_ascii_alphabetic() || bytes.get(name_len) != Some(&b'=') {
+        return BashAssign::None;
+    }
+    if bytes.get(name_len + 1) == Some(&b'=') {
+        return BashAssign::None;
+    }
+    let rhs = &s[name_len + 1..];
+    if let Some(inner) = rhs
+        .strip_prefix("$(")
+        .or_else(|| rhs.strip_prefix("\"$("))
+        .or_else(|| rhs.strip_prefix('`'))
+        .or_else(|| rhs.strip_prefix("\"`"))
+    {
+        return BashAssign::CommandSub(inner.trim_start());
+    }
+    // Advance past the entire assigned value, respecting quotes and escapes.
+    let rb = rhs.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < rb.len() {
+        let b = rb[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            } else if q == b'"' && b == b'\\' && i + 1 < rb.len() {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b'\\' if i + 1 < rb.len() => i += 2,
+            b' ' | b'\t' | b'\n' | b'\r' => break,
+            _ => i += 1,
+        }
+    }
+    BashAssign::EnvPrefix(&rhs[i..])
+}
+
 /// If `s` starts with `$ident = <rhs>` (not `==`), returns `<rhs>`.
 fn strip_ps_assignment(s: &str) -> Option<&str> {
     let rest = s.strip_prefix('$')?;
@@ -188,14 +274,6 @@ fn strip_ps_assignment(s: &str) -> Option<&str> {
         return None;
     }
     Some(after_eq)
-}
-
-/// Bash `NAME=value` assignment token.
-fn is_bash_assignment(tok: &str) -> bool {
-    let Some((name, _)) = tok.split_once('=') else { return false };
-    !name.is_empty()
-        && name.as_bytes()[0].is_ascii_alphabetic()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 /// Valid bare program name (no quotes, variables, paths, flags, or operators).
@@ -491,7 +569,27 @@ mod tests {
             ["PowerShell(Remove-Item *)"]
         );
 
-        // Assignment-only / comments produce no rule.
+        // Assignment-only / comments produce no rule, even with spaces inside quotes.
         assert!(allow_rules("PowerShell", &json!({ "command": "# comment\n$x = \"hello; world\"" })).is_empty());
+        assert!(allow_rules("Bash", &json!({ "command": "MSG=\"hello foo bar\"" })).is_empty());
+
+        // Bash command substitution on an assignment RHS unwraps to the real command (not its 2nd word).
+        let bash_sub = r#"for pair in "stg 111" "prd 222"; do set -- $pair; app=ca-$1; id=$(az resource list --subscription $2 --name "$app" --query "[0].id" -o tsv); echo "== $app"; az rest --method get --url "https://management.azure.com${id}" -o json; done"#;
+        assert_eq!(
+            allow_rules("Bash", &json!({ "command": bash_sub })),
+            ["Bash(az resource list *)", "Bash(az rest *)"]
+        );
+
+        // Quoted env prefix before a command still extracts the command.
+        assert_eq!(
+            allow_rules("Bash", &json!({ "command": "HEADER=\"X-Test: one two\" curl -s https://example.com" })),
+            ["Bash(curl *)"]
+        );
+
+        // PowerShell subexpression on an assignment RHS unwraps to the real command.
+        assert_eq!(
+            allow_rules("PowerShell", &json!({ "command": "$r = (az containerapp show -n app -g rg)" })),
+            ["PowerShell(az containerapp show *)"]
+        );
     }
 }
