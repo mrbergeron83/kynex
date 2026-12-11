@@ -152,20 +152,28 @@ impl FileDiffView {
         }
     }
 
-    /// Reads the side of the file picked, and opens on its first change.
+    /// Reads the side of the file picked, prepares syntax/word-diff rows off the UI thread,
+    /// and opens on its first change.
     fn load(&mut self, cx: &mut Context<Self>) {
         let (root, p, untracked, side) = (self.root.clone(), self.path.clone(), self.untracked, self.side);
         self.set_body(Body::Loading, cx);
         self.menu = None;
-        let plain = self.plain;
+        let (plain, compact) = (self.plain, self.compact);
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    if plain {
+                    let res = if plain {
                         file_view::load_file(&root.join(&p)).map(prepare)
                     } else {
                         file_view::load(&root, &p, untracked, side).map(prepare)
-                    }
+                    }?;
+                    Ok::<_, String>(match res {
+                        Prepared::Other(Loaded::Text(raw)) => {
+                            let (blocks, state) = build_text_diff(&raw, compact, plain);
+                            (Some((raw, blocks, state)), None)
+                        }
+                        other => (None, Some(other)),
+                    })
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -179,26 +187,33 @@ impl FileDiffView {
                 this.state = DiffState::default();
                 let body = match loaded {
                     Err(e) => Body::Failed(e),
-                    Ok(Prepared::Pictures(before, after)) => Body::Pictures { before, after },
-                    Ok(Prepared::Other(Loaded::Text(d))) => {
-                        this.raw_diff = Some(d);
-                        this.rebuild_text(None);
+                    Ok((Some((raw, blocks, state)), _)) => {
+                        this.raw_diff = Some(raw);
+                        if this.compact == compact {
+                            this.apply_text_state(blocks, state, None);
+                        } else {
+                            this.rebuild_text(None);
+                        }
                         Body::Text
                     }
-                    Ok(Prepared::Other(Loaded::Pdf(Side::Ready(bytes)))) => {
+                    Ok((_, Some(Prepared::Pictures(before, after)))) => Body::Pictures { before, after },
+                    Ok((_, Some(Prepared::Other(Loaded::Pdf(Side::Ready(bytes)))))) => {
                         let pages = PdfPages::start(bytes, cx);
                         this.set_body(Body::Pdf(pages), cx);
                         cx.notify();
                         return;
                     }
-                    Ok(Prepared::Other(Loaded::Pdf(Side::TooLarge(size)))) => Body::TooLarge { size },
-                    Ok(Prepared::Other(Loaded::Pdf(Side::Failed(e)))) => Body::Failed(e),
-                    Ok(Prepared::Other(Loaded::Pdf(Side::Missing))) => Body::Failed("The file isn't there".into()),
-                    Ok(Prepared::Other(Loaded::Pictures { before, after })) => {
+                    Ok((_, Some(Prepared::Other(Loaded::Pdf(Side::TooLarge(size)))))) => Body::TooLarge { size },
+                    Ok((_, Some(Prepared::Other(Loaded::Pdf(Side::Failed(e)))))) => Body::Failed(e),
+                    Ok((_, Some(Prepared::Other(Loaded::Pdf(Side::Missing))))) => {
+                        Body::Failed("The file isn't there".into())
+                    }
+                    Ok((_, Some(Prepared::Other(Loaded::Pictures { before, after })))) => {
                         Body::Pictures { before: before.into(), after: after.into() }
                     }
-                    Ok(Prepared::Other(Loaded::Binary { size })) => Body::Binary { size },
-                    Ok(Prepared::Other(Loaded::TooLarge { size })) => Body::TooLarge { size },
+                    Ok((_, Some(Prepared::Other(Loaded::Binary { size })))) => Body::Binary { size },
+                    Ok((_, Some(Prepared::Other(Loaded::TooLarge { size })))) => Body::TooLarge { size },
+                    Ok((None, None)) | Ok((_, Some(Prepared::Other(Loaded::Text(_))))) => Body::Text,
                 };
                 this.set_body(body, cx);
                 cx.notify();
@@ -210,29 +225,13 @@ impl FileDiffView {
 
     fn rebuild_text(&mut self, target_block: Option<usize>) {
         let Some(raw) = self.raw_diff.as_ref() else { return };
-        let mut shown = if self.compact && !self.plain && (raw.added > 0 || raw.removed > 0) {
-            git::compact_diff(raw, COMPACT_CONTEXT)
-        } else {
-            raw.clone()
-        };
-        if self.plain || !self.compact {
-            // Whole-file view needs no `@@ ... @@` banner row at the top.
-            shown.hunks.iter_mut().for_each(|h| h.header.clear());
-        }
+        let (blocks, state) = build_text_diff(raw, self.compact, self.plain);
+        self.apply_text_state(blocks, state, target_block);
+    }
 
-        self.blocks.clear();
-        let mut row = 0;
-        for h in &shown.hunks {
-            if !h.header.is_empty() {
-                row += 1;
-            }
-            for blk in git::extract_change_blocks(&h.lines) {
-                self.blocks.push((row + blk.lines.start)..(row + blk.lines.end));
-            }
-            row += h.lines.len();
-        }
-
-        self.state = DiffState::new(std::slice::from_ref(&shown), false);
+    fn apply_text_state(&mut self, blocks: Vec<Range<usize>>, state: DiffState, target_block: Option<usize>) {
+        self.blocks = blocks;
+        self.state = state;
         self.caret = Caret::start(&super::file_text::RowLines(&self.state.rows()));
         if self.plain {
             let last = self.state.rows().len().saturating_sub(1);
@@ -527,4 +526,30 @@ impl Render for FileDiffView {
             .child(body)
             .children(menu)
     }
+}
+
+/// Builds the change-block index and highlighted diff rows for `raw` (safe to run off the UI thread).
+fn build_text_diff(raw: &FileDiff, compact: bool, plain: bool) -> (Vec<Range<usize>>, DiffState) {
+    let mut shown = if compact && !plain && (raw.added > 0 || raw.removed > 0) {
+        git::compact_diff(raw, COMPACT_CONTEXT)
+    } else {
+        raw.clone()
+    };
+    if plain || !compact {
+        // Whole-file view needs no `@@ ... @@` banner row at the top.
+        shown.hunks.iter_mut().for_each(|h| h.header.clear());
+    }
+    let mut blocks = Vec::new();
+    let mut row = 0;
+    for h in &shown.hunks {
+        if !h.header.is_empty() {
+            row += 1;
+        }
+        for blk in git::extract_change_blocks(&h.lines) {
+            blocks.push((row + blk.lines.start)..(row + blk.lines.end));
+        }
+        row += h.lines.len();
+    }
+    let state = DiffState::new(std::slice::from_ref(&shown), false);
+    (blocks, state)
 }

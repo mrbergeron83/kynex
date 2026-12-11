@@ -8,7 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, App, Context, Entity, Focusable, MouseButton, MouseDownEvent, Window, div, prelude::*};
+use gpui::{
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Window, div, prelude::*,
+};
 use kynex_core::agent_cli;
 use kynex_core::agent_panes::AgentState;
 use kynex_core::claude::sleep::SleepAfter;
@@ -38,6 +40,8 @@ pub(super) struct LiveClaudeChat {
     pub state: AgentState,
     pub detail: String,
     pub has_tasks: bool,
+    /// Pending user-given name set before the session got its `session_id`.
+    pub custom_title: Option<String>,
 }
 
 /// The pane a [`LiveClaudeChat`] draws in.
@@ -221,12 +225,14 @@ impl KynexApp {
             let meta = self.tiles.get(&ws)?.agent(pane)?;
             meta.title.clone().filter(|_| meta.session_id.as_ref() == Some(sid))
         });
+        let given_name = resume_session.as_deref().and_then(|sid| self.given_name(&ws, sid));
         let config = ClaudeChatConfig {
             workspace: ws.clone(),
             model: default_model.clone(),
             resume_session_id: resume_session.clone(),
             fork_from,
             title: title.clone(),
+            given_name,
             history: self.claude_histories.entry(ws.clone()).or_default().clone(),
             launch,
             openrouter: self.saved.openrouter.clone(),
@@ -265,6 +271,7 @@ impl KynexApp {
                 state: AgentState::Idle,
                 detail: String::new(),
                 has_tasks: false,
+                custom_title: None,
             },
         );
         self.pane_claude.insert(pane, agent_id);
@@ -400,6 +407,25 @@ impl KynexApp {
         }
     }
 
+    /// Pushes an updated custom session name to every live `ClaudePane` on `(cwd, session_id)`.
+    pub(super) fn sync_claude_chat_given_name(
+        &self,
+        cwd: &Path,
+        session_id: &str,
+        name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let views: Vec<Entity<ClaudePane>> = self
+            .claude_chats
+            .values()
+            .filter(|c| same_folder(&c.cwd, cwd) && c.meta.session_id.as_deref() == Some(session_id))
+            .map(|c| c.view.0.clone())
+            .collect();
+        for view in views {
+            view.update(cx, |v, cx| v.set_given_name(name.clone(), cx));
+        }
+    }
+
     /// Handles events emitted by a live [`ClaudePane`].
     pub(super) fn on_claude_chat_event(
         &mut self,
@@ -432,14 +458,18 @@ impl KynexApp {
                 cx.notify();
             }
             ClaudeChatEvent::SessionId(sid) => {
-                let Some((ws, prov_id, meta_snapshot, changed)) = self.claude_chats.get_mut(&agent_id).map(|chat| {
-                    let changed = chat.meta.session_id.as_deref() != Some(sid.as_str());
-                    if changed {
-                        chat.meta.session_id = Some(sid.clone());
-                    }
-                    let prov_id = chat.meta.provider.clone().unwrap_or_else(|| agent_cli::CLAUDE.to_string());
-                    (chat.cwd.clone(), prov_id, chat.meta.clone(), changed)
-                }) else {
+                let Some((ws, prov_id, meta_snapshot, changed, pending_name, view)) =
+                    self.claude_chats.get_mut(&agent_id).map(|chat| {
+                        let changed = chat.meta.session_id.as_deref() != Some(sid.as_str());
+                        let mut pending_name = None;
+                        if changed {
+                            chat.meta.session_id = Some(sid.clone());
+                            pending_name = chat.custom_title.take();
+                        }
+                        let prov_id = chat.meta.provider.clone().unwrap_or_else(|| agent_cli::CLAUDE.to_string());
+                        (chat.cwd.clone(), prov_id, chat.meta.clone(), changed, pending_name, chat.view.0.clone())
+                    })
+                else {
                     return;
                 };
                 if changed {
@@ -450,12 +480,21 @@ impl KynexApp {
                         self.save_layouts(cx);
                     }
                     self.edit_groups(&ws, |g| g.set_provider(sid, &prov_id));
-                    self.reread_sessions();
-                    cx.notify();
+                    if let Some(title) = pending_name {
+                        self.apply_session_rename(&ws, sid, &title, cx);
+                    } else {
+                        let given = self.given_name(&ws, sid);
+                        view.update(cx, |v, cx| v.set_given_name(given, cx));
+                        self.reread_sessions();
+                        cx.notify();
+                    }
                 }
             }
             ClaudeChatEvent::TitleChanged(title) => {
                 let Some((ws, meta_snapshot, changed)) = self.claude_chats.get_mut(&agent_id).map(|chat| {
+                    if chat.custom_title.is_some() {
+                        return (chat.cwd.clone(), chat.meta.clone(), false);
+                    }
                     let changed = chat.meta.title.as_deref() != Some(title.as_str());
                     if changed {
                         chat.meta.title = Some(title.clone());
@@ -473,6 +512,9 @@ impl KynexApp {
                     }
                     cx.notify();
                 }
+            }
+            ClaudeChatEvent::Rename(name) => {
+                self.apply_live_agent_rename(agent_id, name, cx);
             }
             ClaudeChatEvent::TurnFinished => {
                 let Some((ws, prov_id)) = self.claude_chats.get(&agent_id).map(|chat| {
@@ -625,6 +667,27 @@ impl KynexApp {
         let badge = live_meta.provider.as_deref().map(|id| self.provider_badge(id));
         let zoomed = self.tiles.get(ws).is_some_and(|tl| tl.zoomed().is_some());
         let n = pane as usize;
+        let rename_field = self.pane_name_field(pane, cx);
+        let editing = rename_field.is_some();
+        let title_el: AnyElement = match rename_field {
+            Some(field) => field.flex_1().into_any_element(),
+            None if live_meta.provider.is_some() => div()
+                .id(("claude-chat-title", n))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(t.text)
+                .tooltip(Tooltip::text("Double-click to rename"))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.click_count() == 2 {
+                        cx.stop_propagation();
+                        this.start_pane_rename(pane, window, cx);
+                    }
+                }))
+                .child(title.clone())
+                .into_any_element(),
+            None => div().flex_1().min_w_0().truncate().text_color(t.text).child(title.clone()).into_any_element(),
+        };
 
         let header_content = div()
             .id(("claude-chat-header", n))
@@ -653,7 +716,7 @@ impl KynexApp {
                         .child(b),
                 )
             })
-            .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(title.clone()))
+            .child(title_el)
             .when(!doing.is_empty() && lamp_state == Lamp::Working, |d| {
                 d.child(div().flex_none().max_w(px(160.)).truncate().text_color(t.text_placeholder).child(doing))
             })
@@ -691,7 +754,7 @@ impl KynexApp {
                 }),
             );
 
-        let header = pane_handle(header_content, Some(pane), &title);
+        let header = pane_handle(header_content, (!editing).then_some(pane), &title);
 
         let body: AnyElement = if let Some(view) = self.pane_claude_chat(pane).map(|c| c.view.clone()) {
             div().size_full().child(view.element()).into_any_element()

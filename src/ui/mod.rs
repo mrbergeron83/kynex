@@ -525,6 +525,7 @@ pub fn divider(cx: &App) -> impl IntoElement + use<> {
 pub fn name_field(input: gpui::Entity<input::TextInput>, t: &crate::theme::Palette) -> gpui::Div {
     div()
         .min_w_0()
+        .overflow_hidden()
         .px_1()
         .rounded_sm()
         .border_1()

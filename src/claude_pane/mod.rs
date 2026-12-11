@@ -150,6 +150,11 @@ pub struct ClaudePane {
     reported_id: Option<String>,
     /// The name Kynex gave the session, once it has one.
     name: Option<String>,
+    /// The custom name given by hand (wins over `name` and the first message).
+    given_name: Option<String>,
+    /// Inline rename input shown in the session header while `renaming` is true.
+    rename_input: Entity<TextInput>,
+    renaming: bool,
     /// A turn was running as of the last wake.
     was_busy: bool,
     /// Background tasks were running as of the last wake.
@@ -159,9 +164,12 @@ pub struct ClaudePane {
 impl EventEmitter<ClaudeChatEvent> for ClaudePane {}
 
 impl Focusable for ClaudePane {
-    /// The prompt, when one waits, else the message box: mounting or focusing the
-    /// pane puts the keyboard there.
+    /// The rename field while renaming, the prompt when one waits, else the message box:
+    /// mounting or focusing the pane puts the keyboard there.
     fn focus_handle(&self, cx: &App) -> FocusHandle {
+        if self.renaming {
+            return self.rename_input.read(cx).focus_handle(cx);
+        }
         match &self.prompt {
             Some(p) => p.view.read(cx).focus_handle(cx),
             None => self.composer.read(cx).focus_handle(cx),
@@ -236,8 +244,18 @@ impl ClaudePane {
         let focus = composer.read(cx).focus_handle(cx);
         cx.on_focus(&focus, window, |this, _, _| this.warm()).detach();
 
+        let rename_input = cx.new(|cx| TextInput::new(cx).placeholder("Name"));
+        cx.subscribe_in(&rename_input, window, |this, _, ev: &InputEvent, window, cx| {
+            if let InputEvent::Submit = ev {
+                this.commit_rename(Some(window), cx);
+            }
+        })
+        .detach();
+        let rename_focus = rename_input.read(cx).focus_handle(cx);
+        cx.on_blur(&rename_focus, window, |this, _, cx| this.commit_rename(None, cx)).detach();
+
         let reported_id = config.resume_session_id.clone();
-        let (history, title) = (config.history.clone(), config.title.clone());
+        let (history, title, given_name) = (config.history.clone(), config.title.clone(), config.given_name.clone());
         let mut pane = Self {
             config,
             focus: cx.focus_handle(),
@@ -282,6 +300,9 @@ impl ClaudePane {
             title,
             reported_id,
             name: None,
+            given_name,
+            rename_input,
+            renaming: false,
             was_busy: false,
             had_tasks: false,
         };
@@ -297,6 +318,48 @@ impl ClaudePane {
         pane.session.use_model(pane.active_model());
         pane.load_history(cx);
         pane
+    }
+
+    /// Updates the custom name displayed in the session header.
+    pub fn set_given_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        if self.given_name != name {
+            self.given_name = name;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn start_rename(&mut self, initial: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename_input.update(cx, |input, cx| {
+            input.set_text(initial, cx);
+            input.select_all_text(cx);
+        });
+        self.renaming = true;
+        self.rename_input.read(cx).focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn commit_rename(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if !self.renaming {
+            return;
+        }
+        self.renaming = false;
+        let raw = self.rename_input.read(cx).text().to_string();
+        self.given_name = kynex_core::groups::clean_name(&raw);
+        if let Some(window) = window {
+            self.focus_handle(cx).focus(window, cx);
+        }
+        cx.emit(ClaudeChatEvent::Rename(raw));
+        cx.notify();
+    }
+
+    pub(super) fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.renaming {
+            return false;
+        }
+        self.renaming = false;
+        self.focus_handle(cx).focus(window, cx);
+        cx.notify();
+        true
     }
 
     /// Runs the session under `dir`'s Kynex settings (its project's, for a worktree).

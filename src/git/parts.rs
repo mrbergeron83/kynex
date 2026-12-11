@@ -7,7 +7,7 @@ use std::time::Instant;
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*};
 use kynex_core::git::{self, FileStatus, Status};
 
-use super::{GitEvent, GitView, Selection, Tab};
+use super::{GitEvent, GitView, RefreshKind, Selection, Tab};
 use crate::theme::theme;
 use crate::ui::{Icon, icon, icon_button};
 
@@ -29,8 +29,9 @@ impl GitView {
             return;
         }
         let label = if unstage { "Unstaging" } else { "Staging" };
-        self.run(
+        self.enqueue_op(
             label,
+            RefreshKind::StatusOnly,
             cx,
             move |root| if unstage { git::unstage(root, &paths) } else { git::stage(root, &paths) },
             |_, _| {},
@@ -40,31 +41,55 @@ impl GitView {
     /// Stages every change, or unstages everything.
     pub fn stage_everything(&mut self, unstage: bool, cx: &mut Context<Self>) {
         let label = if unstage { "Unstaging" } else { "Staging" };
-        self.run(label, cx, move |root| if unstage { git::unstage_all(root) } else { git::stage_all(root) }, |_, _| {});
+        self.enqueue_op(
+            label,
+            RefreshKind::StatusOnly,
+            cx,
+            move |root| if unstage { git::unstage_all(root) } else { git::stage_all(root) },
+            |_, _| {},
+        );
     }
 
-    /// Throws away the unstaged changes of `files`; untracked ones are deleted.
+    /// Throws away the unstaged changes of `files` (batched); untracked ones are deleted.
     pub fn discard_files(&mut self, files: Vec<FileStatus>, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
-        self.run("Discarding", cx, move |root| files.iter().try_for_each(|f| git::discard(root, f)), |_, _| {});
+        self.enqueue_op(
+            "Discarding",
+            RefreshKind::StatusOnly,
+            cx,
+            move |root| git::discard_many(root, &files),
+            |_, _| {},
+        );
     }
 
-    /// Reverts both staged and unstaged changes of `files` back to `HEAD` (deleting new files).
+    /// Reverts both staged and unstaged changes of `files` back to `HEAD` (batched, deleting new files).
     pub fn discard_all_files(&mut self, files: Vec<FileStatus>, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
-        self.run("Discarding", cx, move |root| files.iter().try_for_each(|f| git::discard_all(root, f)), |_, _| {});
+        self.enqueue_op(
+            "Discarding",
+            RefreshKind::StatusOnly,
+            cx,
+            move |root| git::discard_all_many(root, &files),
+            |_, _| {},
+        );
     }
 
-    /// Deletes `files` from disk (and unstages newly added staged files).
+    /// Deletes `files` from disk (batched, unstaging newly added staged files).
     pub fn delete_files(&mut self, files: Vec<FileStatus>, cx: &mut Context<Self>) {
         if files.is_empty() {
             return;
         }
-        self.run("Deleting", cx, move |root| files.iter().try_for_each(|f| git::delete_file(root, f)), |_, _| {});
+        self.enqueue_op(
+            "Deleting",
+            RefreshKind::StatusOnly,
+            cx,
+            move |root| git::delete_files(root, &files),
+            |_, _| {},
+        );
     }
 
     /// Reports a non-git error (such as opening an external editor) in the Git pane's notice banner.

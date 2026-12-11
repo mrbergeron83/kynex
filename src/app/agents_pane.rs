@@ -11,6 +11,7 @@ use kynex_core::workspace::same_folder;
 
 use super::KynexApp;
 use super::menus::Menu;
+use super::session_groups::RenamePlace;
 use crate::theme::{mono, theme};
 use crate::ui::pane_drag::pane_handle;
 use crate::ui::{Icon, Lamp, Tooltip, icon_button, lamp, menu_item, px, section_label};
@@ -132,6 +133,12 @@ impl KynexApp {
     fn running_row(&mut self, n: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
         let t = theme(cx).clone();
         let pane = row.pane;
+        let field = self.agent_name_field(pane, RenamePlace::Agents, cx);
+        let editing = field.is_some();
+        let name_el: AnyElement = match field {
+            Some(field) => field.flex_1().into_any_element(),
+            None => div().min_w_0().truncate().text_color(t.text).child(row.name).into_any_element(),
+        };
         div()
             .id(("agents-row", n))
             .flex()
@@ -169,7 +176,7 @@ impl KynexApp {
                                     .text_color(t.text_muted)
                                     .child(row.provider_badge),
                             )
-                            .child(div().min_w_0().truncate().text_color(t.text).child(row.name))
+                            .child(name_el)
                             .child(div().flex_none().text_xs().text_color(t.text_placeholder).child(row.place)),
                     )
                     .when(!row.doing.is_empty(), |d| {
@@ -180,20 +187,32 @@ impl KynexApp {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.open_menu(Menu::Running(pane), ev.position, gpui::Anchor::TopLeft, cx)
+                    this.open_menu(Menu::Running(pane, false), ev.position, gpui::Anchor::TopLeft, cx)
                 }),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.go_to_agent(pane, window, cx)))
+            .when(!editing, |d| d.on_click(cx.listener(move |this, _, window, cx| this.go_to_agent(pane, window, cx))))
             .into_any_element()
     }
 
-    pub(super) fn running_menu_items(&mut self, agent_id: PaneId, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn running_menu_items(
+        &mut self,
+        agent_id: PaneId,
+        in_sessions: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let t = theme(cx).clone();
+        let place = if in_sessions { RenamePlace::Sessions } else { RenamePlace::Agents };
         let mut items = vec![
             menu_item("running-go", "Go to session", false, cx)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.menu = None;
                     this.go_to_agent(agent_id, window, cx);
+                }))
+                .into_any_element(),
+            menu_item("running-rename", "Rename", false, cx)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.menu = None;
+                    this.start_live_agent_rename(agent_id, place, window, cx);
                 }))
                 .into_any_element(),
         ];

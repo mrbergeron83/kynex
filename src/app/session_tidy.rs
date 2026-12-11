@@ -11,6 +11,7 @@ use kynex_core::toasts::Toast;
 
 use super::KynexApp;
 use super::keys::{ListArchive, ListDelete, ListDown, ListOpen, ListRename, ListUp};
+use super::session_groups::RenamePlace;
 use super::session_rows::key_agent;
 use crate::theme::theme;
 use crate::ui::{divider, menu_item};
@@ -312,15 +313,24 @@ impl KynexApp {
     }
 
     pub(super) fn list_up(&mut self, _: &ListUp, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_renaming() {
+            return;
+        }
         self.list_step(-1, cx);
     }
 
     pub(super) fn list_down(&mut self, _: &ListDown, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_renaming() {
+            return;
+        }
         self.list_step(1, cx);
     }
 
     /// Enter: opens the session or live instance under the cursor, in its workspace.
     pub(super) fn list_open(&mut self, _: &ListOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_renaming() {
+            return;
+        }
         let Some((cwd, id)) = self.cursor_row() else { return };
         if let Some(agent_id) = key_agent(&id) {
             return self.go_to_agent(agent_id, window, cx);
@@ -336,13 +346,23 @@ impl KynexApp {
 
     /// F2: renames the session under the cursor.
     pub(super) fn list_rename(&mut self, _: &ListRename, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((cwd, id)) = self.cursor_row().filter(|(_, id)| key_agent(id).is_none()) else { return };
-        self.start_session_rename(cwd, id, window, cx);
+        if self.is_renaming() {
+            return;
+        }
+        let Some((cwd, id)) = self.cursor_row() else { return };
+        if let Some(agent_id) = key_agent(&id) {
+            self.start_live_agent_rename(agent_id, RenamePlace::Sessions, window, cx);
+        } else {
+            self.start_session_rename(cwd, id, window, cx);
+        }
     }
 
     /// Delete: archives the picked sessions (or the one under the cursor);
     /// archived ones come back.
     pub(super) fn list_archive(&mut self, _: &ListArchive, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_renaming() {
+            return;
+        }
         let Some((cwd, ids)) = self.list_targets().filter(|(_, ids)| !ids.is_empty()) else { return };
         self.edit_groups(&cwd, |g| {
             let all_archived = ids.iter().all(|id| g.is_archived(id));
@@ -360,6 +380,9 @@ impl KynexApp {
 
     /// Shift+Delete: deletes the picked sessions (or the one under the cursor), after asking.
     pub(super) fn list_delete(&mut self, _: &ListDelete, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_renaming() {
+            return;
+        }
         if let Some((cwd, ids)) = self.list_targets().filter(|(_, ids)| !ids.is_empty()) {
             self.ask_delete_sessions(&cwd, &ids);
             cx.notify();

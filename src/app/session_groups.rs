@@ -10,9 +10,12 @@ use gpui::{
     prelude::*,
 };
 use kynex_core::groups::{GroupId, Selection, SessionGroups};
+use kynex_core::layout::PaneId;
 use kynex_core::toasts::Toast;
+use kynex_core::workspace::same_folder;
 
 use super::KynexApp;
+use super::agent_cli::AgentId;
 use super::menus::Menu;
 use crate::theme::{theme, ui_font};
 use crate::ui::input::TextInput;
@@ -20,10 +23,22 @@ use crate::ui::{Lamp, divider, lamp_count, menu_item, popover, section_label};
 
 type MenuAction = Box<dyn Fn(&mut KynexApp, &mut Window, &mut Context<KynexApp>)>;
 
+/// Where an inline session rename field is currently open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RenamePlace {
+    /// Inline in the Sessions tree row (`past_row` or `fresh_row`).
+    Sessions,
+    /// Inline in a specific agent pane's header bar.
+    Pane(PaneId),
+    /// Inline in the Agents pane row.
+    Agents,
+}
+
 #[derive(Clone, PartialEq)]
 enum Editing {
     Group(PathBuf, GroupId),
-    Session { cwd: PathBuf, id: String },
+    Session { cwd: PathBuf, id: String, place: RenamePlace },
+    Agent { agent_id: AgentId, place: RenamePlace },
 }
 
 pub(super) struct Organize {
@@ -55,7 +70,11 @@ impl Organize {
     }
 
     pub(super) fn name_of(&self, cwd: &Path, id: &str) -> Option<String> {
-        self.by_folder.get(cwd)?.name_of(id).map(str::to_string)
+        let groups = self
+            .by_folder
+            .get(cwd)
+            .or_else(|| self.by_folder.iter().find(|(p, _)| same_folder(p, cwd)).map(|(_, g)| g))?;
+        groups.name_of(id).map(str::to_string)
     }
 }
 
@@ -115,6 +134,26 @@ impl KynexApp {
         }
     }
 
+    pub(super) fn is_renaming(&self) -> bool {
+        self.organize.editing.is_some()
+    }
+
+    pub(super) fn is_renaming_pane(&self, pane: PaneId) -> bool {
+        matches!(
+            self.organize.editing,
+            Some(Editing::Session { place: RenamePlace::Pane(p), .. } | Editing::Agent { place: RenamePlace::Pane(p), .. })
+                if p == pane
+        )
+    }
+
+    fn begin_rename_input(&mut self, initial: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.organize.name.update(cx, |input, cx| {
+            input.set_text(initial, cx);
+            input.select_all_text(cx);
+        });
+        self.organize.name.read(cx).focus_handle(cx).focus(window, cx);
+    }
+
     pub(super) fn start_group_rename(
         &mut self,
         cwd: PathBuf,
@@ -124,8 +163,7 @@ impl KynexApp {
     ) {
         self.commit_rename(cx);
         let name = self.groups_for(&cwd).group(id).map(|g| g.name.clone()).unwrap_or_default();
-        self.organize.name.update(cx, |input, cx| input.set_text(name, cx));
-        self.organize.name.read(cx).focus_handle(cx).focus(window, cx);
+        self.begin_rename_input(name, window, cx);
         self.organize.editing = Some(Editing::Group(cwd, id));
         cx.notify();
     }
@@ -137,17 +175,90 @@ impl KynexApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.start_session_rename_at(cwd, id, RenamePlace::Sessions, window, cx);
+    }
+
+    pub(super) fn start_session_rename_at(
+        &mut self,
+        cwd: PathBuf,
+        id: String,
+        place: RenamePlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.commit_rename(cx);
         let listed = self.listed_title(&cwd, &id);
         let name = self.groups_for(&cwd).name_of(&id).map(str::to_string).or(listed).unwrap_or_default();
-        self.organize.name.update(cx, |input, cx| input.set_text(name, cx));
-        self.organize.name.read(cx).focus_handle(cx).focus(window, cx);
-        self.organize.editing = Some(Editing::Session { cwd, id });
+        self.begin_rename_input(name, window, cx);
+        self.organize.editing = Some(Editing::Session { cwd, id, place });
         cx.notify();
     }
 
+    pub(super) fn start_live_agent_rename(
+        &mut self,
+        agent_id: AgentId,
+        place: RenamePlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let info = self
+            .agent_instances
+            .get(&agent_id)
+            .map(|a| (a.cwd.clone(), a.meta.clone()))
+            .or_else(|| self.claude_chats.get(&agent_id).map(|c| (c.cwd.clone(), c.meta.clone())));
+        let Some((cwd, meta)) = info else { return };
+        if let Some(id) = meta.session_id {
+            self.start_session_rename_at(cwd, id, place, window, cx);
+            return;
+        }
+        self.commit_rename(cx);
+        let name = meta.title.unwrap_or_default();
+        self.begin_rename_input(name, window, cx);
+        self.organize.editing = Some(Editing::Agent { agent_id, place });
+        cx.notify();
+    }
+
+    pub(super) fn start_pane_rename(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(&agent_id) = self.pane_agents.get(&pane).or_else(|| self.pane_claude.get(&pane)) {
+            self.start_live_agent_rename(agent_id, RenamePlace::Pane(pane), window, cx);
+            return;
+        }
+        let Some((_, ws)) = self.tiling_scope() else { return };
+        let Some(id) = self.tiles.get(&ws).and_then(|t| t.agent(pane)).and_then(|m| m.session_id.clone()) else {
+            return;
+        };
+        self.start_session_rename_at(ws, id, RenamePlace::Pane(pane), window, cx);
+    }
+
     pub(super) fn session_name_field(&self, id: &str, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        matches!(&self.organize.editing, Some(Editing::Session { id: e, .. }) if e == id).then(|| self.rename_field(cx))
+        matches!(
+            &self.organize.editing,
+            Some(Editing::Session { id: e, place: RenamePlace::Sessions, .. }) if e == id
+        )
+        .then(|| self.rename_field(cx))
+    }
+
+    pub(super) fn agent_name_field(
+        &self,
+        agent_id: AgentId,
+        place: RenamePlace,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let sid = self
+            .agent_instances
+            .get(&agent_id)
+            .and_then(|a| a.meta.session_id.as_deref())
+            .or_else(|| self.claude_chats.get(&agent_id).and_then(|c| c.meta.session_id.as_deref()));
+        let active = match &self.organize.editing {
+            Some(Editing::Agent { agent_id: a, place: p }) => *a == agent_id && *p == place,
+            Some(Editing::Session { id: e, place: p, .. }) => *p == place && sid == Some(e.as_str()),
+            _ => false,
+        };
+        active.then(|| self.rename_field(cx))
+    }
+
+    pub(super) fn pane_name_field(&self, pane: PaneId, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        self.is_renaming_pane(pane).then(|| self.rename_field(cx))
     }
 
     fn rename_field(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -160,15 +271,75 @@ impl KynexApp {
         self.groups_for(cwd).name_of(id).map(str::to_string)
     }
 
+    /// Persists a custom session name to `sessions.json`, updates cached session titles and
+    /// live Claude pane headers immediately, and marks session lists for re-read.
+    pub(super) fn apply_session_rename(&mut self, cwd: &Path, id: &str, name: &str, cx: &mut Context<Self>) {
+        self.edit_groups(cwd, |g| g.rename(id, name));
+        let given = self.groups_for(cwd).name_of(id).map(str::to_string);
+        if let Some(new_title) = &given {
+            for (dir, list) in &mut self.sessions {
+                if same_folder(dir, cwd) {
+                    let items = Rc::make_mut(&mut list.items);
+                    if let Some(item) = items.iter_mut().find(|i| i.id == id) {
+                        item.title = new_title.clone();
+                    }
+                }
+            }
+        }
+        self.sync_claude_chat_given_name(cwd, id, given, cx);
+        self.reread_sessions();
+        cx.notify();
+    }
+
+    /// Applies a rename to a live agent instance: persists to `sessions.json` if it already
+    /// has a CLI session id, else keeps it on the instance until its session id arrives.
+    pub(super) fn apply_live_agent_rename(&mut self, agent_id: AgentId, name: &str, cx: &mut Context<Self>) {
+        if let Some((cwd, sid)) = self
+            .agent_instances
+            .get(&agent_id)
+            .map(|a| (a.cwd.clone(), a.meta.session_id.clone()))
+            .or_else(|| self.claude_chats.get(&agent_id).map(|c| (c.cwd.clone(), c.meta.session_id.clone())))
+            && let Some(sid) = sid
+        {
+            self.apply_session_rename(&cwd, &sid, name, cx);
+            return;
+        }
+        let clean = kynex_core::groups::clean_name(name);
+        if let Some(inst) = self.agent_instances.get_mut(&agent_id) {
+            inst.custom_title = clean.clone();
+            inst.meta.title = clean.clone();
+            let (ws, meta) = (inst.cwd.clone(), inst.meta.clone());
+            if let Some(pane) = self.pane_showing_agent(agent_id)
+                && let Some(t) = self.tiles.get_mut(&ws)
+            {
+                t.set_agent(pane, meta);
+                self.save_layouts(cx);
+            }
+            cx.notify();
+            return;
+        }
+        if let Some(chat) = self.claude_chats.get_mut(&agent_id) {
+            chat.custom_title = clean.clone();
+            chat.meta.title = clean.clone();
+            let (ws, meta, view) = (chat.cwd.clone(), chat.meta.clone(), chat.view.0.clone());
+            if let Some(pane) = self.pane_showing_agent(agent_id)
+                && let Some(t) = self.tiles.get_mut(&ws)
+            {
+                t.set_agent(pane, meta);
+                self.save_layouts(cx);
+            }
+            view.update(cx, |v, cx| v.set_given_name(clean, cx));
+            cx.notify();
+        }
+    }
+
     pub(super) fn commit_rename(&mut self, cx: &mut Context<Self>) {
         let Some(editing) = self.organize.editing.take() else { return };
         let name = self.organize.name.read(cx).text().to_string();
         match editing {
             Editing::Group(cwd, id) => self.edit_groups(&cwd, |g| g.rename_group(id, &name)),
-            Editing::Session { cwd, id } => {
-                self.edit_groups(&cwd, |g| g.rename(&id, &name));
-                self.reread_sessions();
-            }
+            Editing::Session { cwd, id, .. } => self.apply_session_rename(&cwd, &id, &name, cx),
+            Editing::Agent { agent_id, .. } => self.apply_live_agent_rename(agent_id, &name, cx),
         }
         cx.notify();
     }

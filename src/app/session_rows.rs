@@ -12,7 +12,7 @@ use kynex_core::toasts::Toast;
 use super::KynexApp;
 use super::agent_cli::AgentId;
 use super::menus::Menu;
-use super::session_groups::DraggedSession;
+use super::session_groups::{DraggedSession, RenamePlace};
 use crate::theme::{Palette, mono};
 use crate::ui::wash::row_wash;
 use crate::ui::{Icon, Lamp, Tooltip, icon_button, lamp, section_label};
@@ -44,15 +44,6 @@ pub(super) fn new_key(agent_id: AgentId) -> String {
 
 pub(super) fn key_agent(key: &str) -> Option<AgentId> {
     key.strip_prefix("agent:").or_else(|| key.strip_prefix("pane:"))?.parse().ok()
-}
-
-pub(super) fn session_row(
-    id: impl Into<gpui::ElementId>,
-    title: SharedString,
-    current: bool,
-    t: &Palette,
-) -> gpui::Stateful<gpui::Div> {
-    session_row_with(id, title_text(title, current, t), current, t)
 }
 
 fn session_row_with(
@@ -151,7 +142,13 @@ impl KynexApp {
         let key = o.key();
         let show_badge = o.provider_badge != "Claude";
         let n = agent_id as usize;
-        session_row(("open", n), o.title.clone().into(), is_current, t)
+        let field = self.agent_name_field(agent_id, RenamePlace::Sessions, cx);
+        let editing = field.is_some();
+        let title = match field {
+            Some(field) => field.flex_1().into_any_element(),
+            None => title_text(o.title.clone().into(), is_current, t),
+        };
+        session_row_with(("open", n), title, is_current, t)
             .group("session-row")
             .when(ctx.cursor == Some(key.as_str()), |row| row.bg(t.hover))
             .when(show_badge, |r| {
@@ -178,14 +175,16 @@ impl KynexApp {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.open_menu(Menu::Running(agent_id), ev.position, Anchor::TopLeft, cx)
+                    this.open_menu(Menu::Running(agent_id, true), ev.position, Anchor::TopLeft, cx)
                 }),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.confirm_delete = None;
-                this.organize.cursor = Some(key.clone());
-                this.go_to_agent(agent_id, window, cx);
-            }))
+            .when(!editing, |row| {
+                row.on_click(cx.listener(move |this, _, window, cx| {
+                    this.confirm_delete = None;
+                    this.organize.cursor = Some(key.clone());
+                    this.go_to_agent(agent_id, window, cx);
+                }))
+            })
             .into_any_element()
     }
 
@@ -231,7 +230,9 @@ impl KynexApp {
         let menu = if with_picks { Menu::Sessions(group_ids) } else { Menu::Session(id.clone()) };
         let elsewhere = info.ran_elsewhere(cwd, default_branch).map(str::to_string);
 
-        let title = match self.session_name_field(&id, cx) {
+        let field = self.session_name_field(&id, cx);
+        let editing = field.is_some();
+        let title = match field {
             Some(field) => field.flex_1().into_any_element(),
             None => {
                 let text = match &elsewhere {
@@ -300,7 +301,23 @@ impl KynexApp {
             ))
             .when(cursor == Some(id.as_str()), |row| row.bg(t.hover))
             .children(live_lamp(("session-status", n), is_live, state, cx))
-            .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+            .when(!editing, |row| {
+                row.on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone())).on_click(cx.listener(
+                    move |this, ev: &gpui::ClickEvent, window, cx| {
+                        this.confirm_delete = None;
+                        this.organize.cursor = Some(open_id.clone());
+                        if this.pick_click(&cwd2, &open_id, &ev.modifiers(), cx) {
+                            this.sessions_focus.focus(window, cx);
+                            return;
+                        }
+                        if !here {
+                            return this.show_in_workspace(&cwd2, &open_id, window, cx);
+                        }
+                        this.switch_session(cwd2.clone(), open_id.clone(), window, cx);
+                        cx.notify();
+                    },
+                ))
+            })
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -308,19 +325,6 @@ impl KynexApp {
                     this.open_menu(menu.clone(), ev.position, Anchor::TopLeft, cx)
                 }),
             )
-            .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, window, cx| {
-                this.confirm_delete = None;
-                this.organize.cursor = Some(open_id.clone());
-                if this.pick_click(&cwd2, &open_id, &ev.modifiers(), cx) {
-                    this.sessions_focus.focus(window, cx);
-                    return;
-                }
-                if !here {
-                    return this.show_in_workspace(&cwd2, &open_id, window, cx);
-                }
-                this.switch_session(cwd2.clone(), open_id.clone(), window, cx);
-                cx.notify();
-            }))
             .when(!picking && !confirming, |row| {
                 row.when_some(open_match.map(|o| o.agent_id), |row, agent_id| {
                     row.child(

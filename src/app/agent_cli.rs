@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, Entity, Focusable, MouseButton, MouseDownEvent, Window, div, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, Entity, Focusable, MouseButton, MouseDownEvent, Window, div, prelude::*};
 use kynex_core::agent_cli::{self, LaunchRequest};
 use kynex_core::agent_panes::{self, AgentState, Tracker};
 use kynex_core::hooks;
@@ -41,6 +41,8 @@ pub(super) struct LiveAgent {
     pub starting: bool,
     pub error: Option<String>,
     pub tracker: Tracker,
+    /// Pending user-given name set before the CLI reported a `session_id`.
+    pub custom_title: Option<String>,
 }
 
 impl KynexApp {
@@ -429,10 +431,12 @@ impl KynexApp {
                 starting: true,
                 error: None,
                 tracker,
+                custom_title: None,
             },
         );
         self.pane_agents.insert(pane, agent_id);
         self.agent_pickers.remove(&pane);
+        self.groups_for(&ws);
         if let Some(t) = self.tiles.get_mut(&ws) {
             t.set_agent(pane, meta);
         }
@@ -658,19 +662,21 @@ impl KynexApp {
 
         let looking = self.is_looking_at(agent_id);
         let mut layout_dirty = false;
-        let (ws, prov_id, was, now, meta_snapshot, session_changed) = {
+        let (ws, prov_id, was, now, meta_snapshot, session_changed, pending_name) = {
             let Some(inst) = self.agent_instances.get_mut(&agent_id) else { return };
             let prov_id = inst.meta.provider.clone().unwrap_or_else(|| agent_cli::normalize_provider_id(provider));
             let was = inst.tracker.state();
             let outcome = inst.tracker.on_hook_for(&prov_id, &report, looking);
             let mut session_changed = None;
+            let mut pending_name = None;
             if let Some(sid) = outcome.session_id
                 && inst.meta.session_id.as_deref() != Some(sid.as_str())
             {
                 inst.meta.session_id = Some(sid.clone());
+                pending_name = inst.custom_title.take();
                 session_changed = Some((sid, prov_id.clone()));
             }
-            (inst.cwd.clone(), prov_id, was, outcome.state, inst.meta.clone(), session_changed)
+            (inst.cwd.clone(), prov_id, was, outcome.state, inst.meta.clone(), session_changed, pending_name)
         };
 
         if let Some((sid, prov)) = session_changed {
@@ -681,7 +687,11 @@ impl KynexApp {
                 layout_dirty = true;
             }
             self.edit_groups(&ws, |g| g.set_provider(&sid, &prov));
-            self.reread_sessions();
+            if let Some(title) = pending_name {
+                self.apply_session_rename(&ws, &sid, &title, cx);
+            } else {
+                self.reread_sessions();
+            }
         }
 
         if now != was {
@@ -775,15 +785,17 @@ impl KynexApp {
             if let Some(rule) = &rule {
                 let detected = agent_panes::detect(rule, &screen);
                 let resume = (!has_session).then(|| agent_panes::resume_id(rule, &screen)).flatten();
-                let (was, now, meta_snapshot) = {
+                let (was, now, meta_snapshot, pending_name) = {
                     let Some(inst) = self.agent_instances.get_mut(&agent_id) else { continue };
                     let was = inst.tracker.state();
                     let now = inst.tracker.update(detected, looking);
+                    let mut pending_name = None;
                     if let Some(r) = &resume {
                         inst.meta.session_id = Some(r.clone());
                         inst.tracker.set_primary_session(r.clone());
+                        pending_name = inst.custom_title.take();
                     }
-                    (was, now, inst.meta.clone())
+                    (was, now, inst.meta.clone(), pending_name)
                 };
                 if now != was {
                     changed = true;
@@ -806,7 +818,11 @@ impl KynexApp {
                         layout_dirty = true;
                     }
                     self.edit_groups(&ws, |g| g.set_provider(&resume, &provider_id));
-                    self.reread_sessions();
+                    if let Some(title) = pending_name {
+                        self.apply_session_rename(&ws, &resume, &title, cx);
+                    } else {
+                        self.reread_sessions();
+                    }
                     changed = true;
                 }
             } else if looking
@@ -859,6 +875,27 @@ impl KynexApp {
         let zoomed = self.tiles.get(ws).is_some_and(|tl| tl.zoomed().is_some());
         let exited = self.pane_agent(pane).and_then(|a| a.view.as_ref()).is_some_and(|v| v.read(cx).exited());
         let n = pane as usize;
+        let rename_field = self.pane_name_field(pane, cx);
+        let editing = rename_field.is_some();
+        let title_el: AnyElement = match rename_field {
+            Some(field) => field.flex_1().into_any_element(),
+            None if live_meta.provider.is_some() => div()
+                .id(("agent-title", n))
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(t.text)
+                .tooltip(Tooltip::text("Double-click to rename"))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.click_count() == 2 {
+                        cx.stop_propagation();
+                        this.start_pane_rename(pane, window, cx);
+                    }
+                }))
+                .child(title.clone())
+                .into_any_element(),
+            None => div().flex_1().min_w_0().truncate().text_color(t.text).child(title.clone()).into_any_element(),
+        };
 
         let header_content = div()
             .id(("agent-header", n))
@@ -887,7 +924,7 @@ impl KynexApp {
                         .child(b),
                 )
             })
-            .child(div().flex_1().min_w_0().truncate().text_color(t.text).child(title.clone()))
+            .child(title_el)
             .when(!doing.is_empty() && lamp_state == Lamp::Working, |d| {
                 d.child(div().flex_none().max_w(px(160.)).truncate().text_color(t.text_placeholder).child(doing))
             })
@@ -925,7 +962,7 @@ impl KynexApp {
                 }),
             );
 
-        let header = pane_handle(header_content, Some(pane), &title);
+        let header = pane_handle(header_content, (!editing).then_some(pane), &title);
 
         let body: AnyElement = if live_meta.provider.is_none() {
             self.render_provider_picker(pane, ws, focused, cx)

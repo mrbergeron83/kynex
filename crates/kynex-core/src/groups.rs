@@ -8,6 +8,13 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// Normalizes a hand-given session name: single line, collapsed whitespace,
+/// capped at [`MAX_NAME`] characters; `None` when blank.
+pub fn clean_name(name: &str) -> Option<String> {
+    let cleaned: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_NAME).collect();
+    (!cleaned.is_empty()).then_some(cleaned)
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionGroups {
@@ -246,11 +253,13 @@ impl SessionGroups {
     /// Names a session by hand: one line, trimmed, at most [`MAX_NAME`]
     /// characters. A blank name drops it, back to the generated one.
     pub fn rename(&mut self, id: &str, name: &str) {
-        let name: String = name.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_NAME).collect();
-        if name.is_empty() {
-            self.names.remove(id);
-        } else {
-            self.names.insert(id.to_string(), name);
+        match clean_name(name) {
+            Some(name) => {
+                self.names.insert(id.to_string(), name);
+            }
+            None => {
+                self.names.remove(id);
+            }
         }
     }
 
@@ -1003,5 +1012,13 @@ mod tests {
         assert!(s.ids.is_empty() && s.on);
         s.clear();
         assert_eq!(s, Selection::default());
+    }
+
+    #[test]
+    fn clean_name_trims_collapses_caps_and_drops_blank() {
+        assert_eq!(clean_name("   \n\t  "), None);
+        assert_eq!(clean_name("  Fix\tlogin\nredirect  ").as_deref(), Some("Fix login redirect"));
+        let long = "a".repeat(MAX_NAME + 25);
+        assert_eq!(clean_name(&long).unwrap().chars().count(), MAX_NAME);
     }
 }

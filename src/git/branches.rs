@@ -49,6 +49,7 @@ pub(super) struct Confirm {
 pub(super) struct BranchTab {
     pub(super) overview: Option<Overview>,
     pub(super) loading: bool,
+    github_loading: bool,
     /// GitHub's last answer, `None` inside when `gh` couldn't give one.
     github: Option<(Instant, Option<GitHubInfo>)>,
     pub(super) picks: Picks,
@@ -74,8 +75,9 @@ impl BranchTab {
 }
 
 impl GitView {
-    /// Re-reads the Branches tab, asking GitHub again only every few minutes
-    /// (or when `fresh`).
+    /// Re-reads the Branches tab in two phases: local branches and merge status first
+    /// (fast, parallel), then GitHub PR/protection enrichment in the background without
+    /// blocking the list.
     pub(super) fn load_branches(&mut self, fresh: bool, cx: &mut Context<Self>) {
         if self.branch_tab.loading {
             return;
@@ -84,30 +86,52 @@ impl GitView {
         let cached = self.branch_tab.github.clone().filter(|(at, _)| !fresh && at.elapsed() < GITHUB_FOR);
         let root = self.root.clone();
         cx.spawn(async move |this, cx| {
-            let ask = cached.is_none();
-            let (github, overview) = cx
+            let ask_github = cached.is_none();
+            let cached_info = cached.and_then(|(_, g)| g);
+            let local_root = root.clone();
+            let overview =
+                cx.background_spawn(async move { cleanup::overview(&local_root, cached_info.as_ref()) }).await;
+            let local_names: Vec<String> = overview
+                .as_ref()
+                .map(|o| o.branches.iter().filter(|r| !r.branch.remote).map(|r| r.branch.name.clone()).collect())
+                .unwrap_or_default();
+            let need_github = this
+                .update(cx, |this, cx| {
+                    let tab = &mut this.branch_tab;
+                    tab.loading = false;
+                    match overview {
+                        Ok(o) => {
+                            let listed: Vec<String> = o.branches.iter().map(|r| r.branch.name.clone()).collect();
+                            tab.picks.keep_only(&listed);
+                            tab.overview = Some(o);
+                        }
+                        Err(e) => this.error = Some(e),
+                    }
+                    cx.notify();
+                    if ask_github && !tab.github_loading {
+                        tab.github_loading = true;
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !need_github {
+                return;
+            }
+            let (github, overrides) = cx
                 .background_spawn(async move {
-                    let github = match cached {
-                        Some((_, g)) => g,
-                        None => cleanup::github_info(&root),
-                    };
-                    let overview = cleanup::overview(&root, github.as_ref());
-                    (github, overview)
+                    let gh = cleanup::github_info_for(&root, &local_names);
+                    let ov = cleanup::protection_overrides(&root);
+                    (gh, ov)
                 })
                 .await;
             this.update(cx, |this, cx| {
                 let tab = &mut this.branch_tab;
-                tab.loading = false;
-                if ask {
-                    tab.github = Some((Instant::now(), github));
-                }
-                match overview {
-                    Ok(o) => {
-                        let listed: Vec<String> = o.branches.iter().map(|r| r.branch.name.clone()).collect();
-                        tab.picks.keep_only(&listed);
-                        tab.overview = Some(o);
-                    }
-                    Err(e) => this.error = Some(e),
+                tab.github_loading = false;
+                tab.github = Some((Instant::now(), github.clone()));
+                if let (Some(gh), Some(ov)) = (&github, &mut tab.overview) {
+                    cleanup::apply_github(ov, gh, &overrides);
                 }
                 cx.notify();
             })

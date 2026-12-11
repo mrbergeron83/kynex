@@ -83,52 +83,113 @@ fn remove_worktree_path(root: &Path, rel: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Max pathspecs passed per `git` invocation so Windows' command-line limit is never hit.
+const PATH_CHUNK: usize = 200;
+
 /// Throws away a file's unstaged changes; an untracked file is deleted.
 /// Staged changes stay.
 pub fn discard(root: &Path, file: &FileStatus) -> Result<(), String> {
-    match file.unstaged {
-        Some(Change::Untracked) => remove_worktree_path(root, &file.path),
-        Some(Change::Conflicted) => Err(format!("Resolve conflicts in {} before discarding", file.path)),
-        Some(_) => git(root, &["restore", "--worktree", "--", &file.path]).map(drop),
-        None => Ok(()),
+    discard_many(root, std::slice::from_ref(file))
+}
+
+/// Throws away the unstaged changes of `files` in batched `git` calls; untracked files
+/// are deleted directly without spawning `git`.
+pub fn discard_many(root: &Path, files: &[FileStatus]) -> Result<(), String> {
+    for file in files {
+        if file.unstaged == Some(Change::Conflicted) {
+            return Err(format!("Resolve conflicts in {} before discarding", file.path));
+        }
     }
+    let mut tracked: Vec<&str> = Vec::new();
+    for file in files {
+        match file.unstaged {
+            Some(Change::Untracked) => remove_worktree_path(root, &file.path)?,
+            Some(_) => tracked.push(file.path.as_str()),
+            None => {}
+        }
+    }
+    for chunk in tracked.chunks(PATH_CHUNK) {
+        let mut args = vec!["restore", "--worktree", "--"];
+        args.extend_from_slice(chunk);
+        git(root, &args)?;
+    }
+    Ok(())
 }
 
 /// Reverts both staged and unstaged changes of `file` back to `HEAD` (deleting untracked or
 /// newly added files, and restoring the original path of a staged rename).
 pub fn discard_all(root: &Path, file: &FileStatus) -> Result<(), String> {
-    if file.staged == Some(Change::Conflicted) || file.unstaged == Some(Change::Conflicted) {
-        return Err(format!("Resolve conflicts in {} before discarding", file.path));
-    }
-    match file.staged {
-        None => discard(root, file),
-        Some(Change::Added | Change::Copied) => {
-            unstage(root, std::slice::from_ref(&file.path))?;
-            remove_worktree_path(root, &file.path)
+    discard_all_many(root, std::slice::from_ref(file))
+}
+
+/// Reverts both staged and unstaged changes of `files` back to `HEAD` in batched `git` calls.
+pub fn discard_all_many(root: &Path, files: &[FileStatus]) -> Result<(), String> {
+    for file in files {
+        if file.staged == Some(Change::Conflicted) || file.unstaged == Some(Change::Conflicted) {
+            return Err(format!("Resolve conflicts in {} before discarding", file.path));
         }
-        Some(Change::Renamed) => {
-            let mut to_unstage = vec![file.path.clone()];
-            if let Some(old) = &file.orig_path {
-                to_unstage.push(old.clone());
-            }
-            unstage(root, &to_unstage)?;
-            remove_worktree_path(root, &file.path)?;
-            if let Some(old) = &file.orig_path {
-                git(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", old]).map(drop)?;
-            }
-            Ok(())
-        }
-        Some(_) => git(root, &["restore", "--source=HEAD", "--staged", "--worktree", "--", &file.path]).map(drop),
     }
+    let mut unstaged_only: Vec<FileStatus> = Vec::new();
+    let mut to_unstage: Vec<String> = Vec::new();
+    let mut to_remove: Vec<&str> = Vec::new();
+    let mut to_restore_head: Vec<&str> = Vec::new();
+
+    for file in files {
+        match file.staged {
+            None => unstaged_only.push(file.clone()),
+            Some(Change::Added | Change::Copied) => {
+                to_unstage.push(file.path.clone());
+                to_remove.push(file.path.as_str());
+            }
+            Some(Change::Renamed) => {
+                to_unstage.push(file.path.clone());
+                if let Some(old) = &file.orig_path {
+                    to_unstage.push(old.clone());
+                    to_restore_head.push(old.as_str());
+                }
+                to_remove.push(file.path.as_str());
+            }
+            Some(_) => to_restore_head.push(file.path.as_str()),
+        }
+    }
+
+    if !unstaged_only.is_empty() {
+        discard_many(root, &unstaged_only)?;
+    }
+    for chunk in to_unstage.chunks(PATH_CHUNK) {
+        unstage(root, chunk)?;
+    }
+    for rel in to_remove {
+        remove_worktree_path(root, rel)?;
+    }
+    for chunk in to_restore_head.chunks(PATH_CHUNK) {
+        let mut args = vec!["restore", "--source=HEAD", "--staged", "--worktree", "--"];
+        args.extend_from_slice(chunk);
+        git(root, &args)?;
+    }
+    Ok(())
 }
 
 /// Deletes `file` from the working tree on disk. If it is a newly added/copied staged file,
 /// it is also unstaged so it disappears cleanly; tracked files remain tracked as deleted.
 pub fn delete_file(root: &Path, file: &FileStatus) -> Result<(), String> {
-    if matches!(file.staged, Some(Change::Added | Change::Copied)) {
-        unstage(root, std::slice::from_ref(&file.path))?;
+    delete_files(root, std::slice::from_ref(file))
+}
+
+/// Deletes `files` from the working tree on disk, batching any needed unstage calls.
+pub fn delete_files(root: &Path, files: &[FileStatus]) -> Result<(), String> {
+    let staged_new: Vec<String> = files
+        .iter()
+        .filter(|f| matches!(f.staged, Some(Change::Added | Change::Copied)))
+        .map(|f| f.path.clone())
+        .collect();
+    for chunk in staged_new.chunks(PATH_CHUNK) {
+        unstage(root, chunk)?;
     }
-    remove_worktree_path(root, &file.path)
+    for file in files {
+        remove_worktree_path(root, &file.path)?;
+    }
+    Ok(())
 }
 
 /// Commits what's staged with `message`; `amend` rewrites the last commit
@@ -388,9 +449,7 @@ mod tests {
         repo.write("fresh/deep/u.txt", "u\n");
 
         let st = status(root).unwrap();
-        for f in &st.files {
-            discard_all(root, f).unwrap();
-        }
+        discard_all_many(root, &st.files).unwrap();
 
         assert!(status(root).unwrap().files.is_empty(), "everything reverted cleanly");
         assert_eq!(std::fs::read_to_string(root.join("mod.txt")).unwrap(), "mod.txt\none\ntwo\n");

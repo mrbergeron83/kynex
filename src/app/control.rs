@@ -190,7 +190,9 @@ impl KynexApp {
             Request::SessionOpen { session, pane } => {
                 self.control_session_open(session, pane.unwrap_or_default(), caller, window, cx).map_err(Some)
             }
-            Request::SessionRename { session, title } => self.control_session_rename(&session, &title).map_err(Some),
+            Request::SessionRename { session, title } => {
+                self.control_session_rename(&session, &title, cx).map_err(Some)
+            }
             Request::SessionArchive { session } => self.control_session_archive(&session).map_err(Some),
             Request::SessionPin { session, off } => self.control_session_pin(&session, off).map_err(Some),
             // Handled by the socket itself.

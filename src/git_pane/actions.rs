@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, Pixels, Point, SharedString, anchored, deferred, div, prelude::*,
 };
-use kynex_core::git::{self, Staged, Target, TreeStatus, files_of, stage_paths};
+use kynex_core::git::{Change, Staged, Target, TreeStatus, files_of, stage_paths};
 
 use super::{GitPane, GitPaneEvent};
 use crate::git::GitView;
@@ -74,8 +74,13 @@ impl GitPane {
         }
     }
 
-    /// How much of `what` is staged.
+    /// How much of `what` is staged (uses cached folder state when available).
     pub(super) fn staged_of(&self, what: &Owned) -> Staged {
+        if let Owned::Folder(p) = what
+            && let Some(&state) = self.folder_staged.get(p)
+        {
+            return state;
+        }
         let states: Vec<Staged> = self.covered(what).into_iter().map(|i| self.files[i].staged()).collect();
         if states.iter().all(|s| *s == Staged::All) && !states.is_empty() {
             Staged::All
@@ -83,6 +88,56 @@ impl GitPane {
             Staged::No
         } else {
             Staged::Partly
+        }
+    }
+
+    /// Optimistically flips `indices` in `self.files` so checkboxes respond at 0 ms while
+    /// the real git command runs in the background (reconciled once `load` completes).
+    fn optimistic_stage(&mut self, indices: &[usize], unstage: bool, cx: &mut Context<Self>) {
+        if indices.is_empty() {
+            return;
+        }
+        let files = std::rc::Rc::make_mut(&mut self.files);
+        let mut changed = false;
+        for &i in indices {
+            let Some(f) = files.get_mut(i) else { continue };
+            if f.status == TreeStatus::Conflicted
+                || f.worktree == Some(Change::Conflicted)
+                || f.index == Some(Change::Conflicted)
+            {
+                continue;
+            }
+            if unstage {
+                let next = f.worktree.or(f.index).map(|c| match c {
+                    Change::Added | Change::Copied => Change::Untracked,
+                    other => other,
+                });
+                if f.index.is_some() {
+                    f.index = None;
+                    f.worktree = next;
+                    if f.worktree == Some(Change::Untracked) {
+                        f.status = TreeStatus::Untracked;
+                    }
+                    changed = true;
+                }
+            } else {
+                let next = f.index.or(f.worktree).map(|c| match c {
+                    Change::Untracked => Change::Added,
+                    other => other,
+                });
+                if f.worktree.is_some() {
+                    f.index = next;
+                    f.worktree = None;
+                    if f.status == TreeStatus::Untracked {
+                        f.status = TreeStatus::Added;
+                    }
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.rebuild();
+            cx.notify();
         }
     }
 
@@ -101,7 +156,9 @@ impl GitPane {
             Owned::Folder(p) => Target::Folder(p),
         };
         let paths = stage_paths(&self.files, target, unstage);
+        let covered = self.covered(what);
         self.confirm = None;
+        self.optimistic_stage(&covered, unstage, cx);
         let view = self.view(cx);
         view.update(cx, |v, cx| v.stage_paths(paths, unstage, cx));
     }
@@ -496,7 +553,7 @@ impl GitPane {
         let any_staged = self.files.iter().any(|f| f.staged() != Staged::No);
         let any_unstaged = self.files.iter().any(|f| f.staged() != Staged::All);
         let any_revertible = self.files.iter().any(|f| f.revertible());
-        let has_folders = !git::folder_paths(&self.files).is_empty();
+        let has_folders = !self.all_folders.is_empty();
         let all_closed = self.all_folders_closed();
         let n = self.files.len();
         let button = |id: &'static str,
@@ -506,12 +563,14 @@ impl GitPane {
                       on: bool,
                       cx: &mut Context<Self>| {
             let b = ghost_button(id, cx).text_xs().child(label);
-            if !on || busy {
+            if !on {
                 return b.opacity(0.5).cursor_default();
             }
             let view = view.clone();
             b.tooltip(Tooltip::text(tip)).on_click(cx.listener(move |this, _, _, cx| {
                 this.confirm = None;
+                let all: Vec<usize> = (0..this.files.len()).collect();
+                this.optimistic_stage(&all, unstage, cx);
                 view.update(cx, |v, cx| v.stage_everything(unstage, cx));
             }))
         };

@@ -515,12 +515,15 @@ impl KynexApp {
 
     /// Esc by default: closes open overlays/menus/popups first; otherwise propagates
     /// so interactive CLIs receive Escape untouched.
-    pub(super) fn interrupt_action(&mut self, _: &Interrupt, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn interrupt_action(&mut self, _: &Interrupt, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_rename() {
+            self.focus_input(window, cx);
+            return cx.notify();
+        }
         if self.menu.take().is_some()
             || self.palette.take().is_some()
             || self.app_settings.take().is_some()
             || std::mem::take(&mut self.about_open)
-            || self.cancel_rename()
             || self.cancel_new_workspace()
             || self.stop_picking()
         {

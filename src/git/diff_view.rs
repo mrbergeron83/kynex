@@ -3,7 +3,7 @@
 //! selected file or commit.
 
 use std::ops::Range;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ui::px;
 use gpui::{
@@ -39,8 +39,8 @@ pub(crate) enum Row {
         old: Option<u32>,
         new: Option<u32>,
         text: SharedString,
-        tokens: Rc<[(Range<usize>, Token)]>,
-        word_diffs: Rc<[Range<usize>]>,
+        tokens: Arc<[(Range<usize>, Token)]>,
+        word_diffs: Arc<[Range<usize>]>,
     },
     Note(SharedString),
 }
@@ -48,8 +48,8 @@ pub(crate) enum Row {
 /// A loaded diff, flattened into rows.
 #[derive(Default)]
 pub struct DiffState {
-    rows: Rc<Vec<Row>>,
-    marks: Rc<Vec<OverviewMark>>,
+    rows: Arc<Vec<Row>>,
+    marks: Arc<Vec<OverviewMark>>,
     /// The row with the most characters, which sizes the list's width.
     widest: usize,
     added: usize,
@@ -67,11 +67,11 @@ impl DiffState {
         Self { error: Some(error), ..Default::default() }
     }
 
-    pub(crate) fn rows(&self) -> Rc<Vec<Row>> {
+    pub(crate) fn rows(&self) -> Arc<Vec<Row>> {
         self.rows.clone()
     }
 
-    pub(crate) fn marks(&self) -> Rc<Vec<OverviewMark>> {
+    pub(crate) fn marks(&self) -> Arc<Vec<OverviewMark>> {
         self.marks.clone()
     }
 
@@ -137,8 +137,8 @@ impl DiffState {
             widest,
             added: files.iter().map(|f| f.added).sum(),
             removed: files.iter().map(|f| f.removed).sum(),
-            rows: Rc::new(rows),
-            marks: Rc::new(marks),
+            rows: Arc::new(rows),
+            marks: Arc::new(marks),
             loading: false,
             error: None,
         }
