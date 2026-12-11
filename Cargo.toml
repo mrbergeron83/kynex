@@ -42,7 +42,7 @@ unicode-segmentation = "1"
 # Render helpers take a lot of small values; a struct per call site reads worse.
 too_many_arguments = "allow"
 
-# The desktop app (gpui); non-UI logic lives in crates/kynex-core.
+# The desktop app (gpui); non-UI logic lives in `crates/kynex-core` (no gpui).
 [package]
 name = "kynex"
 version = "0.0.46"
