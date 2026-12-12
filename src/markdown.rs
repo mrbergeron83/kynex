@@ -260,9 +260,9 @@ impl Builder<'_> {
                 style.color = Some(self.p.accent);
                 style.underline =
                     Some(UnderlineStyle { thickness: gpui::px(1.), color: Some(self.p.accent), wavy: false });
-                // `file://` links (agents write them) open in the file viewer.
-                let link = match kynex_core::links::file_url(url) {
-                    Some(f) => Link::File { path: f.path.into(), line: f.line },
+                // Local file links (`file://`, relative `docs/a.md`, or OS paths) open in the file viewer.
+                let link = match kynex_core::links::link_target(url, self.cwd.as_deref()) {
+                    Some((path, line)) => Link::File { path, line },
                     None => Link::Url(url.clone()),
                 };
                 links.push((span.range.clone(), link));

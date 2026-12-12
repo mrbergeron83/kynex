@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.50] - 2026-12-12
+
+### Fixed
+
+- Chat transcript Markdown links pointing to local files (relative paths like `[Checklist](docs/checklist.md)`, bare OS paths like `C:/...` or `/C:/...`, and two-slash `file://C:/...` URLs) now open in Kynex's file viewer when clicked instead of being silently ignored as external URLs (#592).
+
 ## [0.0.49] - 2026-12-12
 
 ### Added
@@ -1173,7 +1179,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.49...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.50...HEAD
+[0.0.50]: https://github.com/mrbergeron83/kynex/compare/v0.0.49...v0.0.50
 [0.0.49]: https://github.com/mrbergeron83/kynex/compare/v0.0.48...v0.0.49
 [0.0.48]: https://github.com/mrbergeron83/kynex/compare/v0.0.47...v0.0.48
 [0.0.47]: https://github.com/mrbergeron83/kynex/compare/v0.0.46...v0.0.47
