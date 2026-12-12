@@ -1,5 +1,6 @@
-//! `@file` and `@image` mentions in the Codex composer: picking an image file also
-//! attaches a visual preview chip right away so Codex receives it as a `localImage`.
+//! `@file`, `@image`, and `$skill` mentions in the Codex composer: picking an image file
+//! attaches a visual preview chip right away (`localImage`), and `$skill` attaches a native
+//! Codex `skill` input item.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -7,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{AnyElement, Context, Focusable, Window, prelude::*};
+use kynex_core::claude::commands::SlashCommand;
 use kynex_core::claude::mentions::{self, Files, Match};
 
 use super::CodexPane;
@@ -44,7 +46,53 @@ struct Typing {
     cwd: PathBuf,
 }
 
+struct SkillTyping {
+    token: Range<usize>,
+    query: String,
+}
+
+fn dollar_at_cursor(text: &str, cursor: usize) -> Option<(Range<usize>, &str)> {
+    let before = text.get(..cursor)?;
+    let bytes = before.as_bytes();
+    let mut i = bytes.len();
+    while i > 0 {
+        let b = bytes[i - 1];
+        if b == b'$' {
+            if i == 1 || bytes[i - 2].is_ascii_whitespace() || bytes[i - 2] == b'(' {
+                return Some(((i - 1)..cursor, &before[i..]));
+            }
+            return None;
+        }
+        if b.is_ascii_whitespace() {
+            return None;
+        }
+        i -= 1;
+    }
+    None
+}
+
 impl CodexPane {
+    fn skill_typed(&self, cx: &Context<Self>) -> Option<SkillTyping> {
+        let input = self.composer.read(cx);
+        if self.prompt.is_some() || self.mentions.dismissed.as_deref() == Some(input.text()) {
+            return None;
+        }
+        let (token, query) = dollar_at_cursor(input.text(), input.cursor()?)?;
+        Some(SkillTyping { token, query: query.to_string() })
+    }
+
+    fn skill_matches(&self, query: &str) -> Vec<SlashCommand> {
+        let q = query.to_ascii_lowercase();
+        self.slash
+            .commands
+            .list
+            .iter()
+            .filter(|c| self.session.has_skill(&c.name))
+            .filter(|c| q.is_empty() || c.name.to_ascii_lowercase().contains(&q))
+            .cloned()
+            .collect()
+    }
+
     fn mention_typed(&self, cx: &Context<Self>) -> Option<Typing> {
         let input = self.composer.read(cx);
         if self.prompt.is_some() || self.mentions.dismissed.as_deref() == Some(input.text()) {
@@ -71,6 +119,12 @@ impl CodexPane {
     }
 
     fn mention_open(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        if let Some(st) = self.skill_typed(cx) {
+            let n = self.skill_matches(&st.query).len();
+            if n > 0 {
+                return Some(n);
+            }
+        }
         self.mention_matches(cx).map(|(_, m)| m.len()).filter(|&n| n > 0)
     }
 
@@ -95,6 +149,31 @@ impl CodexPane {
     }
 
     pub(super) fn render_mentions(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(st) = self.skill_typed(cx) {
+            let found = self.skill_matches(&st.query);
+            if !found.is_empty() {
+                if self.mentions.query != format!("${}", st.query) {
+                    self.mentions.query = format!("${}", st.query);
+                    self.mentions.selected = 0;
+                }
+                self.mentions.selected = self.mentions.selected.min(found.len().saturating_sub(1));
+                let items: Rc<Vec<Completion>> = found
+                    .iter()
+                    .map(|c| Completion {
+                        label: format!("${}", c.name).into(),
+                        detail: c.description.clone().into(),
+                        ..Default::default()
+                    })
+                    .collect::<Vec<_>>()
+                    .into();
+                self.slash.shown = Some((items.clone(), self.mentions.selected));
+                let this = cx.entity().downgrade();
+                let list = completions(&items, self.mentions.selected, "Skills", cx, move |i, window, cx| {
+                    this.update(cx, |this, cx| this.take_mention(i, window, cx)).ok();
+                });
+                return Some(list.w_full().max_w(px(560.)).into_any_element());
+            }
+        }
         let typing = self.mention_typed(cx);
         let started = typing.is_some() && !self.mentions.typing;
         self.mentions.typing = typing.is_some();
@@ -155,6 +234,16 @@ impl CodexPane {
     }
 
     fn take_mention(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(st) = self.skill_typed(cx) {
+            let found = self.skill_matches(&st.query);
+            if let Some(c) = found.get(i) {
+                let insert = format!("${} ", c.name);
+                self.composer.update(cx, |input, cx| input.replace(st.token, &insert, cx));
+                self.composer.read(cx).focus_handle(cx).focus(window, cx);
+                cx.notify();
+                return;
+            }
+        }
         let Some(typing) = self.mention_typed(cx) else { return };
         let Some((files, found)) = self.mention_matches(cx) else { return };
         let Some(m) = found.get(i) else { return };

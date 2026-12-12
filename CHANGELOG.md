@@ -5,6 +5,14 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.49] - 2026-12-12
+
+### Added
+
+- **Codex CLI** terminal provider option alongside **Codex** native chat in the provider picker and command palette so you can launch either Kynex's native Codex chat pane or the pure interactive `codex` terminal TUI (with full session history & notify hook support for both) (#590).
+- Codex native pane (`CodexPane`): compact top options bar with Reasoning Summary (`auto`/`concise`/`detailed`/`none`), built-in `/review` (`review/start` for uncommitted changes, base branch, commit, or custom instructions), live Turn Diff pill (`turn/diff/updated`, click to inspect changed files), and one-click MCP server reload (`config/mcpServer/reload`) (#590).
+- Codex composer & live session upgrades: responsive centered composer with Model, Effort, Fast toggle (`serviceTier: "fast"`), and Sandbox & Approvals mode (`Read-only · Plan` / `Workspace · Guardian` / `Workspace · Ask` / `Workspace · Accept edits` / `Full access · Bypass`), prompt prediction ghost text (`thread/prediction/updated`, `Tab` to accept), `$skill` inline autocomplete + live `skills/changed` refresh, Guardian auto-review status & denial approval banner (`item/autoApprovalReview/*`, `thread/approveGuardianDeniedAction`), live streaming `Bash` output (`item/commandExecution/outputDelta`) and inline MCP tool progress (`item/mcpToolCall/progress`), automatic Codex thread title updates (`thread/name/updated`), and server notices (`model/rerouted`, `warning`, `configWarning`, `deprecationNotice`) (#590).
+
 ## [0.0.48] - 2026-12-11
 
 ### Added
@@ -1165,7 +1173,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.48...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.49...HEAD
+[0.0.49]: https://github.com/mrbergeron83/kynex/compare/v0.0.48...v0.0.49
 [0.0.48]: https://github.com/mrbergeron83/kynex/compare/v0.0.47...v0.0.48
 [0.0.47]: https://github.com/mrbergeron83/kynex/compare/v0.0.46...v0.0.47
 [0.0.46]: https://github.com/mrbergeron83/kynex/compare/v0.0.45...v0.0.46

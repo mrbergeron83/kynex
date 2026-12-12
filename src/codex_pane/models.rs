@@ -189,6 +189,37 @@ impl CodexPane {
         }
     }
 
+    pub(super) fn toggle_fast(&mut self, cx: &mut Context<Self>) {
+        let next = !self.settings.codex_fast;
+        self.set_fast(next, cx);
+    }
+
+    pub(super) fn set_fast(&mut self, fast: bool, cx: &mut Context<Self>) {
+        if self.settings.codex_fast != fast {
+            self.settings.codex_fast = fast;
+            self.session.set_fast(fast);
+            let dir = self.session.settings_folder().to_path_buf();
+            if let Err(e) = self.settings.save(&dir) {
+                self.toast(Toast::error(e), cx);
+            }
+            cx.emit(CodexChatEvent::ProjectSettingsChanged(dir));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_summary(&mut self, summary: String, cx: &mut Context<Self>) {
+        if self.settings.codex_summary != summary {
+            self.settings.codex_summary = summary.clone();
+            self.session.set_summary(summary);
+            let dir = self.session.settings_folder().to_path_buf();
+            if let Err(e) = self.settings.save(&dir) {
+                self.toast(Toast::error(e), cx);
+            }
+            cx.emit(CodexChatEvent::ProjectSettingsChanged(dir));
+            cx.notify();
+        }
+    }
+
     pub(super) fn model_items(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme(cx).clone();
         let current = self.active_model();

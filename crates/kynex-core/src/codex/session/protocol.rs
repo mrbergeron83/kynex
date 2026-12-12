@@ -6,8 +6,9 @@ use std::time::Instant;
 use serde_json::{Value, json};
 
 use super::CodexSession;
+use crate::claude::mcp;
 use crate::claude::session::{ContextUse, Init, Item, PermState, Thought};
-use crate::codex::app_server::{self, OutgoingKind, PendingKind, PendingRequest};
+use crate::codex::app_server::{self, GuardianDenial, Notice, OutgoingKind, PendingKind, PendingRequest};
 use crate::project::Mode;
 
 impl CodexSession {
@@ -36,12 +37,17 @@ impl CodexSession {
             if matches!(
                 kind,
                 OutgoingKind::TurnStart
+                    | OutgoingKind::ReviewStart
                     | OutgoingKind::ThreadStart
                     | OutgoingKind::ThreadResume
                     | OutgoingKind::ThreadFork
             ) {
                 self.busy = false;
                 self.state.pending_turns.clear();
+                self.state.pending_review = None;
+            }
+            if kind == OutgoingKind::ApproveGuardian {
+                self.notices.push(Notice { warning: true, text: msg.to_string() });
             }
             return;
         }
@@ -87,6 +93,10 @@ impl CodexSession {
                 let (servers, tools) = app_server::parse_mcp_servers(result);
                 self.mcp = servers;
                 self.mcp_tools = tools;
+            }
+            OutgoingKind::McpReload => {
+                self.notices.push(Notice { warning: false, text: "Reloaded MCP servers".into() });
+                self.refresh_mcp();
             }
             OutgoingKind::RateLimits => {
                 if let Some(limits) = app_server::parse_rate_limits(result) {
@@ -137,7 +147,7 @@ impl CodexSession {
                 }
                 self.revision += 1;
             }
-            OutgoingKind::TurnStart => {
+            OutgoingKind::TurnStart | OutgoingKind::ReviewStart => {
                 if let Some(tid) = result["turn"]["id"].as_str() {
                     self.state.active_turn_id = Some(tid.to_string());
                 }
@@ -147,9 +157,13 @@ impl CodexSession {
                 self.revision += 1;
                 self.perm_gen += 1;
                 self.finished = false;
+                self.turn_diff = None;
+                self.prediction = None;
+                self.guardian_denial = None;
                 self.state.turn_points.clear();
                 self.state.live_items.clear();
                 self.state.live_cmd_output.clear();
+                self.state.live_mcp_progress.clear();
                 self.state.live_file_changes.clear();
                 self.state.plan_todos.clear();
                 self.state.hydrated = false;
@@ -158,7 +172,8 @@ impl CodexSession {
                     self.state.hydrated = true;
                 }
             }
-            OutgoingKind::TurnSteer
+            OutgoingKind::ApproveGuardian
+            | OutgoingKind::TurnSteer
             | OutgoingKind::TurnInterrupt
             | OutgoingKind::ThreadCompact
             | OutgoingKind::ThreadSetName => {}
@@ -175,6 +190,10 @@ impl CodexSession {
 
     fn flush_pending_turns(&mut self) {
         let Some(tid) = self.state.thread_id.clone() else { return };
+        if let Some(target) = self.state.pending_review.take() {
+            self.begin_review(&tid, &target);
+            return;
+        }
         let pending = std::mem::take(&mut self.state.pending_turns);
         if pending.is_empty() {
             return;
@@ -342,6 +361,9 @@ impl CodexSession {
                         self.state.turn_points.push((tid.to_string(), text.clone()));
                     }
                 }
+                self.prediction = None;
+                self.guardian_reviewing = false;
+                self.guardian_denial = None;
                 self.busy = true;
                 self.answered = false;
                 self.quiet_since = Instant::now();
@@ -418,7 +440,128 @@ impl CodexSession {
                     let buf = self.state.live_cmd_output.entry(item_id.to_string()).or_default();
                     if buf.len() < 128 * 1024 {
                         buf.push_str(delta);
+                        self.revision += 1;
                     }
+                }
+            }
+            "item/mcpToolCall/progress" => {
+                let item_id = params["itemId"].as_str().unwrap_or("");
+                let msg = params["message"].as_str().unwrap_or("").trim();
+                if !item_id.is_empty() && !msg.is_empty() {
+                    self.state.live_mcp_progress.insert(item_id.to_string(), msg.to_string());
+                    self.revision += 1;
+                }
+            }
+            "turn/diff/updated" => {
+                if let Some(diff) = params["diff"].as_str() {
+                    if diff.trim().is_empty() {
+                        self.turn_diff = None;
+                    } else {
+                        self.turn_diff = Some(app_server::parse_turn_diff(diff));
+                    }
+                }
+            }
+            "thread/prediction/updated" => {
+                let res = &params["result"];
+                self.prediction = if res["type"].as_str() == Some("completed") {
+                    res["text"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+                } else {
+                    None
+                };
+            }
+            "thread/name/updated" => {
+                if let Some(name) = params["threadName"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.thread_title = Some(name.to_string());
+                }
+            }
+            "item/autoApprovalReview/started" | "autoApprovalReview/strictReviewRequired" => {
+                self.guardian_reviewing = true;
+            }
+            "item/autoApprovalReview/completed" => {
+                self.guardian_reviewing = false;
+                let review = &params["review"];
+                let status = review["status"].as_str().unwrap_or("");
+                if matches!(status, "denied" | "timedOut") {
+                    let review_id = params["reviewId"].as_str().unwrap_or("").to_string();
+                    let summary = app_server::format_guardian_action(&params["action"]);
+                    let rationale = review["rationale"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(if status == "timedOut" {
+                            "Guardian review timed out before approving this action."
+                        } else {
+                            "Guardian blocked this action as potentially risky."
+                        })
+                        .to_string();
+                    let risk_level = review["riskLevel"].as_str().map(str::to_string);
+                    let event = params.get("event").filter(|e| !e.is_null()).cloned();
+                    self.guardian_denial = Some(GuardianDenial { review_id, summary, rationale, risk_level, event });
+                } else if status == "approved" {
+                    self.guardian_denial = None;
+                }
+            }
+            "guardianWarning" => {
+                if let Some(msg) = params["message"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.notices.push(Notice { warning: true, text: msg.to_string() });
+                }
+            }
+            "skills/changed" => {
+                let s_id = self.state.alloc_id(OutgoingKind::SkillsList);
+                self.write_line(&json!({
+                    "id": s_id,
+                    "method": "skills/list",
+                    "params": { "cwds": [self.cwd.to_string_lossy()] }
+                }));
+            }
+            "mcpServer/startupStatus/updated" => {
+                if let Some(name) = params["name"].as_str().filter(|s| !s.is_empty()) {
+                    let status = match params["status"].as_str() {
+                        Some("ready") => mcp::Status::Connected,
+                        Some("failed" | "cancelled") => {
+                            if params["failureReason"].as_str() == Some("reauthenticationRequired") {
+                                mcp::Status::NeedsAuth
+                            } else {
+                                mcp::Status::Failed
+                            }
+                        }
+                        _ => mcp::Status::Pending,
+                    };
+                    let refresh = matches!(status, mcp::Status::Connected | mcp::Status::Failed);
+                    if let Some(s) = self.mcp.iter_mut().find(|s| s.name == name) {
+                        s.status = status;
+                    } else {
+                        self.mcp.push(mcp::Server { name: name.to_string(), status });
+                    }
+                    if refresh {
+                        self.refresh_mcp();
+                    }
+                }
+            }
+            "model/rerouted" => {
+                let from = params["fromModel"].as_str().unwrap_or("");
+                let to = params["toModel"].as_str().unwrap_or("");
+                if !to.is_empty() {
+                    let text = if from.is_empty() {
+                        format!("Codex rerouted this turn to {to}")
+                    } else {
+                        format!("Codex rerouted {from} → {to}")
+                    };
+                    self.notices.push(Notice { warning: false, text });
+                }
+            }
+            "warning" => {
+                if let Some(msg) = params["message"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    self.notices.push(Notice { warning: true, text: msg.to_string() });
+                }
+            }
+            "configWarning" | "deprecationNotice" => {
+                let summary = params["summary"].as_str().unwrap_or("").trim();
+                let details = params["details"].as_str().unwrap_or("").trim();
+                if !summary.is_empty() {
+                    let text =
+                        if details.is_empty() { summary.to_string() } else { format!("{summary} — {details}") };
+                    self.notices.push(Notice { warning: true, text });
                 }
             }
             "item/fileChange/patchUpdated" => {
@@ -481,9 +624,11 @@ impl CodexSession {
                 self.busy = false;
                 self.finished = true;
                 self.in_block = false;
+                self.guardian_reviewing = false;
                 self.state.active_turn_id = None;
                 self.state.live_items.clear();
                 self.state.live_cmd_output.clear();
+                self.state.live_mcp_progress.clear();
                 self.state.live_file_changes.clear();
                 if !self.hold_queue
                     && let Some(next) = self.queue.take_all()

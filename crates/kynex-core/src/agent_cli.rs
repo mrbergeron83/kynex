@@ -23,6 +23,7 @@ pub const AGY: &str = "agy";
 pub const AGY_OPENROUTER: &str = "agy-openrouter";
 pub const GROK: &str = "grok";
 pub const CODEX: &str = "codex";
+pub const CODEX_CLI: &str = "codex-cli";
 
 /// One selectable provider shown in the New Session provider picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +61,7 @@ pub fn normalize_provider_id(raw: &str) -> String {
         "agy" => AGY.into(),
         "grok" => GROK.into(),
         "codex" => CODEX.into(),
+        "codex-cli" | "codex-terminal" => CODEX_CLI.into(),
         other => other.to_string(),
     }
 }
@@ -83,6 +85,7 @@ pub fn label(provider: &str, rules: &[AgentRule]) -> String {
         AGY_OPENROUTER => "Antigravity (OpenRouter)".into(),
         GROK => "Grok Build".into(),
         CODEX => "Codex".into(),
+        CODEX_CLI => "Codex CLI".into(),
         other => rules.iter().find(|r| r.id == other).map_or_else(|| other.to_string(), |r| r.name.clone()),
     }
 }
@@ -96,6 +99,7 @@ pub fn badge(provider: &str, rules: &[AgentRule]) -> String {
         AGY_OPENROUTER => "Agy · OR".into(),
         GROK => "Grok".into(),
         CODEX => "Codex".into(),
+        CODEX_CLI => "Codex CLI".into(),
         other => rules.iter().find(|r| r.id == other).map_or_else(|| other.to_string(), |r| r.name.clone()),
     }
 }
@@ -105,6 +109,7 @@ pub fn rule_id(provider: &str) -> &str {
     match provider {
         CLAUDE | CLAUDE_OPENROUTER => CLAUDE,
         AGY | AGY_OPENROUTER => AGY,
+        CODEX | CODEX_CLI => CODEX,
         other => other,
     }
 }
@@ -181,6 +186,15 @@ pub fn catalog(rules: &[AgentRule], has_openrouter_key: bool) -> Vec<ProviderEnt
             installed: codex_ok,
             builtin: true,
         },
+        ProviderEntry {
+            id: CODEX_CLI.into(),
+            label: "Codex CLI".into(),
+            short_badge: "Codex CLI".into(),
+            description: "Pure `codex` terminal TUI with your ChatGPT / OpenAI login".into(),
+            uses_openrouter: false,
+            installed: codex_ok,
+            builtin: true,
+        },
     ];
 
     for r in rules {
@@ -214,7 +228,28 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
             return Err("Claude Code runs in Kynex's native ClaudeChat pane, not in a terminal PTY.".into());
         }
         CODEX => {
-            return Err("Codex runs in Kynex's native chat pane, not in a terminal PTY.".into());
+            return Err(
+                "Codex runs in Kynex's native chat pane, not in a terminal PTY (use Codex CLI for terminal).".into()
+            );
+        }
+        CODEX_CLI => {
+            let program = resolve_codex()?;
+            let mut args = Vec::new();
+            if !crate::codex::user_has_notify_config()
+                && let Ok(exe) = std::env::current_exe()
+            {
+                args.push("-c".into());
+                args.push(crate::codex::notify_config_override(&exe));
+            }
+            if let Some(model) = req.model.map(str::trim).filter(|m| !m.is_empty()) {
+                args.push("-m".into());
+                args.push(model.to_string());
+            }
+            if let Some(id) = req.resume_id.filter(|s| !s.trim().is_empty()) {
+                args.push("resume".into());
+                args.push(id.to_string());
+            }
+            (program, args)
         }
         AGY => {
             let program = resolve_agy()?;
@@ -305,6 +340,16 @@ fn resolve_grok() -> Result<PathBuf, String> {
     }
 }
 
+fn resolve_codex() -> Result<PathBuf, String> {
+    let p = crate::codex::program();
+    if p.is_file() {
+        Ok(p)
+    } else {
+        user_commands::find_program("codex", Path::new("."))
+            .map_err(|_| "Codex CLI (`codex`) isn't installed. Install it from Settings → Providers.".into())
+    }
+}
+
 fn base_kynex_env(
     pane_id: PaneId,
     instance_id: u64,
@@ -380,6 +425,8 @@ mod tests {
         assert!(!is_claude_chat(AGY_OPENROUTER));
         assert!(!is_claude_chat(GROK));
         assert!(is_claude_chat("codex"));
+        assert!(!is_claude_chat(CODEX_CLI));
+        assert_eq!(rule_id(CODEX_CLI), CODEX);
         assert!(!is_claude_chat("cursor"));
     }
 

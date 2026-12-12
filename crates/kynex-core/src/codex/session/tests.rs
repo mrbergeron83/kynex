@@ -304,6 +304,126 @@ fn steer_interrupt_and_rewind_protocol() {
 }
 
 #[test]
+fn fast_summary_review_diff_prediction_guardian_live_output_and_notices() {
+    use crate::codex::app_server::ReviewTarget;
+
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.spawn_init();
+    let _ = drain(&rx);
+    s.state.thread_id = Some("thr-4".into());
+    s.session_id = Some("thr-4".into());
+    s.state.skills.insert("release".into(), PathBuf::from("/skills/release/SKILL.md"));
+    s.set_fast(true);
+    s.set_summary("detailed".into());
+
+    s.send("Please run $release checks".into(), Vec::new());
+    let start = drain(&rx);
+    assert_eq!(start[0]["method"], "turn/start");
+    assert_eq!(start[0]["params"]["serviceTier"], "fast");
+    assert_eq!(start[0]["params"]["summary"], "detailed");
+    let inputs = start[0]["params"]["input"].as_array().unwrap();
+    assert!(inputs.iter().any(|i| i["type"] == "skill" && i["name"] == "release"));
+
+    // Live command output and MCP progress while running
+    s.handle(json!({ "method": "turn/started", "params": { "turn": { "id": "t-1" } } }));
+    s.handle(json!({
+        "method": "item/started",
+        "params": { "item": { "id": "c-1", "type": "commandExecution", "command": "cargo test" } }
+    }));
+    s.handle(json!({
+        "method": "item/commandExecution/outputDelta",
+        "params": { "itemId": "c-1", "delta": "running 12 tests\n" }
+    }));
+    assert_eq!(s.live_output("c-1"), Some("running 12 tests\n"));
+
+    s.handle(json!({
+        "method": "item/started",
+        "params": { "item": { "id": "m-1", "type": "mcpToolCall", "server": "github", "tool": "search" } }
+    }));
+    s.handle(json!({
+        "method": "item/mcpToolCall/progress",
+        "params": { "itemId": "m-1", "message": "Scanning 3 repos…" }
+    }));
+    assert_eq!(s.live_progress("m-1"), Some("Scanning 3 repos…"));
+
+    // Turn diff
+    s.handle(json!({
+        "method": "turn/diff/updated",
+        "params": {
+            "threadId": "thr-4",
+            "turnId": "t-1",
+            "diff": "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1,2 @@\n-old\n+new\n+more\n"
+        }
+    }));
+    let td = s.turn_diff.as_ref().expect("turn diff");
+    assert_eq!((td.add, td.del), (2, 1));
+    assert_eq!(td.files, vec!["src/lib.rs"]);
+
+    // Guardian review started -> denied -> approved
+    s.handle(json!({ "method": "item/autoApprovalReview/started", "params": {} }));
+    assert!(s.guardian_reviewing);
+    s.handle(json!({
+        "method": "item/autoApprovalReview/completed",
+        "params": {
+            "reviewId": "rev-1",
+            "action": { "type": "command", "command": "rm -rf dist" },
+            "review": { "status": "denied", "riskLevel": "high", "rationale": "Destructive delete" },
+            "event": { "id": "evt-1" }
+        }
+    }));
+    assert!(!s.guardian_reviewing);
+    let denial = s.guardian_denial.as_ref().expect("guardian denial");
+    assert_eq!(denial.summary, "rm -rf dist");
+    assert_eq!(denial.risk_level.as_deref(), Some("high"));
+    assert!(s.approve_guardian_denied());
+    let approved = drain(&rx);
+    assert_eq!(approved[0]["method"], "thread/approveGuardianDeniedAction");
+    assert_eq!(approved[0]["params"]["event"]["id"], "evt-1");
+
+    // Auto-title, prediction, notices, skills/changed, MCP reload
+    s.handle(
+        json!({ "method": "thread/name/updated", "params": { "threadId": "thr-4", "threadName": "Release checks" } }),
+    );
+    assert_eq!(s.take_thread_title().as_deref(), Some("Release checks"));
+
+    s.handle(json!({
+        "method": "thread/prediction/updated",
+        "params": { "result": { "type": "completed", "text": "Run cargo clippy next" } }
+    }));
+    assert_eq!(s.prediction.as_deref(), Some("Run cargo clippy next"));
+    assert_eq!(s.take_prediction().as_deref(), Some("Run cargo clippy next"));
+
+    s.handle(json!({
+        "method": "model/rerouted",
+        "params": { "fromModel": "gpt-5.4", "toModel": "gpt-5.4-mini", "reason": "highRiskCyberActivity" }
+    }));
+    s.handle(json!({ "method": "warning", "params": { "message": "Rate limit approaching" } }));
+    s.handle(
+        json!({ "method": "configWarning", "params": { "summary": "Unknown key", "details": "Check config.toml" } }),
+    );
+    s.handle(json!({ "method": "deprecationNotice", "params": { "summary": "Old flag deprecated" } }));
+    let notices = s.take_notices();
+    assert_eq!(notices.len(), 4);
+    assert!(!notices[0].warning);
+    assert!(notices[1].warning);
+
+    s.handle(json!({ "method": "skills/changed", "params": {} }));
+    assert_eq!(drain(&rx)[0]["method"], "skills/list");
+
+    assert!(s.reload_mcp());
+    let reload = drain(&rx);
+    assert_eq!(reload[0]["method"], "config/mcpServer/reload");
+
+    // Built-in review/start after turn completes
+    s.handle(json!({ "method": "turn/completed", "params": { "turn": { "id": "t-1", "status": "completed" } } }));
+    s.start_review(ReviewTarget::BaseBranch("main".into()));
+    let rev_req = drain(&rx);
+    assert_eq!(rev_req[0]["method"], "review/start");
+    assert_eq!(rev_req[0]["params"]["target"]["type"], "baseBranch");
+    assert_eq!(rev_req[0]["params"]["target"]["branch"], "main");
+}
+
+#[test]
 #[ignore = "spawns the installed codex CLI (no LLM tokens used)"]
 fn live_codex_app_server_lists_models() {
     let models = crate::codex::app_server::list_models().expect("codex app-server model/list");
