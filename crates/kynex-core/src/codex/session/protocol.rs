@@ -27,6 +27,7 @@ impl CodexSession {
     fn handle_response(&mut self, v: Value) {
         let Some(id) = v["id"].as_u64() else { return };
         let Some(kind) = self.state.outgoing.remove(&id) else { return };
+        self.finish_question_reply(id, v["error"].is_null());
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
             // Rate limits require ChatGPT auth; silently ignore on API-key accounts.
             if matches!(kind, OutgoingKind::RateLimits | OutgoingKind::SkillsList | OutgoingKind::McpStatus) {
@@ -154,6 +155,7 @@ impl CodexSession {
             }
             OutgoingKind::ThreadRevert => {
                 self.items.clear();
+                self.async_questions.clear();
                 self.revision += 1;
                 self.perm_gen += 1;
                 self.finished = false;
@@ -290,9 +292,16 @@ impl CodexSession {
             }
             "item/tool/requestUserInput" => {
                 let (input, question_ids) = app_server::build_ask_user_input(params);
-                self.state
-                    .pending_requests
-                    .insert(req_key.clone(), PendingRequest { rpc_id, kind: PendingKind::UserInput { question_ids } });
+                if question_ids.is_empty() {
+                    self.write_line(&app_server::rpc_response(&rpc_id, json!({ "answers": {} })));
+                    return;
+                }
+                let request = PendingRequest { rpc_id, kind: PendingKind::UserInput { question_ids } };
+                if params["isBlocking"] == false {
+                    self.queue_question_request(req_key, input, request);
+                    return;
+                }
+                self.state.pending_requests.insert(req_key.clone(), request);
                 self.items.push(Item::Permission {
                     request_id: req_key,
                     tool: "AskUserQuestion".into(),
@@ -606,6 +615,7 @@ impl CodexSession {
                 self.context.tokens = 0;
             }
             "serverRequest/resolved" => {
+                self.resolve_question_request(&params["requestId"]);
                 let req_id = params["requestId"].to_string();
                 let key = format!("codex-req-{}", req_id.trim_matches('"'));
                 self.state.pending_requests.remove(&key);

@@ -16,6 +16,7 @@ pub struct Question {
     pub question: String,
     pub options: Vec<Choice>,
     pub multi: bool,
+    pub secret: bool,
 }
 
 /// What a key or click did, for the app to follow up on.
@@ -60,6 +61,7 @@ impl Form {
                     .map(|o| Choice { label: s(&o["label"]), description: s(&o["description"]) })
                     .collect(),
                 multi: q["multiSelect"] == true,
+                secret: q["isSecret"] == true,
             })
             .collect();
         let n = questions.len();

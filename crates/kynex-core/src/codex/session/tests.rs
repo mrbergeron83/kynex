@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use serde_json::{Value, json};
 
 use super::CodexSession;
+use crate::claude::questions::{Form, Step};
 use crate::claude::session::{Answer, Attachment, Item, Preview};
 use crate::project::Mode;
 
@@ -27,6 +28,172 @@ fn drain(rx: &Receiver<String>) -> Vec<Value> {
 
 fn dummy_preview() -> Preview {
     Arc::new(())
+}
+
+fn async_message(id: &str) -> Value {
+    json!({
+        "type": "agentMessage", "id": id, "phase": "final_answer", "delivery": "async",
+        "text": "Which setup did you mean?\n- Local only\n- Local, with backup",
+        "questions": [{ "title": "Which setup did you mean?", "options": ["Local only", "Local, with backup"] }]
+    })
+}
+
+#[test]
+fn live_async_questions_steer_once_without_blocking_or_flushing_the_queue() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.state.thread_id = Some("thread".into());
+    s.handle(json!({ "method": "turn/started", "params": { "turn": { "id": "active" } } }));
+    s.queue.push("later".into(), vec![]);
+    let item = async_message("q1");
+    s.handle(json!({ "method": "item/agentMessage/delta", "params": { "itemId": "q1", "delta": "Which" } }));
+    s.handle(json!({ "method": "item/completed", "params": { "item": item } }));
+    assert!(matches!(&s.items[..], [Item::Assistant(text)] if text == &item["text"]));
+    assert!(s.busy && !s.waiting());
+    assert!(drain(&rx).is_empty());
+    let (q, queued) = s.pending_questions().unwrap();
+    assert_eq!(queued, 0);
+    let mut form = Form::parse(&q.input);
+    assert!(!form.complete());
+    assert_eq!(form.choose(1), Step::Submit);
+    assert!(s.answer_questions("q1", &form.answers()));
+    assert!(!s.answer_questions("q1", &form.answers()));
+    s.dismiss_questions("q1");
+    assert!(s.pending_questions().unwrap().0.sending());
+    let sent = drain(&rx);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["method"], "turn/steer");
+    assert_eq!(sent[0]["params"]["expectedTurnId"], "active");
+    let reply = "> Which setup did you mean?\n\nLocal, with backup";
+    assert_eq!(sent[0]["params"]["input"][0]["text"], reply);
+    s.handle(json!({ "id": sent[0]["id"], "result": {} }));
+    assert!(s.pending_questions().is_none());
+    assert!(matches!(s.items.last(), Some(Item::User { text, .. }) if text == reply));
+    assert_eq!(s.queue.items()[0].text, "later");
+}
+
+#[test]
+fn rejected_steer_keeps_the_form_for_an_idle_follow_up() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.state.thread_id = Some("thread".into());
+    s.state.skills.insert("review".into(), PathBuf::from("SKILL.md"));
+    s.handle(json!({ "method": "turn/started", "params": { "turn": { "id": "active" } } }));
+    let mut item = async_message("q");
+    item["questions"] = json!([
+        { "title": "Where?", "options": ["Here", "There"] },
+        { "title": "Notes?", "options": null }
+    ]);
+    s.handle(json!({ "method": "item/completed", "params": { "item": item } }));
+    let mut form = Form::parse(&s.pending_questions().unwrap().0.input);
+    assert_eq!(form.choose(0), Step::Type);
+    assert!(!s.answer_questions("q", &form.answers()));
+    form.set_other(1, "Try $review, please".into());
+    assert_eq!(form.confirm(), Step::Moved);
+    assert_eq!(form.confirm(), Step::Submit);
+    assert!(s.answer_questions("q", &form.answers()));
+    let steer = drain(&rx);
+    s.handle(json!({ "method": "turn/completed", "params": { "turn": { "status": "completed" } } }));
+    s.handle(json!({ "id": steer[0]["id"], "error": { "message": "Turn already finished" } }));
+    assert!(!s.pending_questions().unwrap().0.sending());
+    assert!(!s.items.iter().any(|item| matches!(item, Item::User { .. })));
+    assert!(!s.busy && !s.can_sleep());
+    drain(&rx);
+    assert!(s.answer_questions("q", &form.answers()));
+    let start = drain(&rx);
+    assert_eq!(start[0]["method"], "turn/start");
+    let inputs = start[0]["params"]["input"].as_array().unwrap();
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0]["text"], "> Where?\n\nHere\n\n> Notes?\n\nTry $review, please");
+    s.handle(json!({ "id": start[0]["id"], "result": { "turn": { "id": "next" } } }));
+    assert!(s.pending_questions().is_none());
+}
+
+#[test]
+fn async_questions_only_open_live_and_dismiss_locally_in_order() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.replay_item("old", &async_message("past"));
+    assert!(matches!(s.items.last(), Some(Item::Assistant(_))));
+    for item in [
+        json!({ "type": "agentMessage", "id": "plain", "text": "OK?" }),
+        json!({ "type": "agentMessage", "id": "notice", "delivery": "async", "text": "FYI", "questions": null }),
+        json!({ "type": "agentMessage", "id": "bad", "delivery": "async", "questions": [{"title":" "}] }),
+    ] {
+        s.handle(json!({ "method": "item/completed", "params": { "item": item } }));
+    }
+    assert!(s.pending_questions().is_none());
+    for id in ["a", "a", "b"] {
+        s.handle(json!({ "method": "item/completed", "params": { "item": async_message(id) } }));
+    }
+    assert_eq!(s.pending_questions().unwrap().1, 1);
+    s.dismiss_questions("b");
+    assert_eq!(s.pending_questions().unwrap().0.id, "a");
+    s.dismiss_questions("a");
+    assert_eq!(s.pending_questions().unwrap().0.id, "b");
+    s.dismiss_questions("b");
+    assert!(s.pending_questions().is_none());
+    assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn nonblocking_input_requests_use_rpc_ids_and_expire_on_resolution() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    let request = |id: &str| {
+        json!({
+            "method": "item/tool/requestUserInput", "id": id,
+            "params": { "isBlocking": false, "questions": [
+                { "id": "first", "question": "Choose", "options": [{ "label": "One, two" }] },
+                { "id": "second", "question": "Choose", "options": null }
+            ] }
+        })
+    };
+    s.handle(request("one"));
+    s.handle(request("two"));
+    s.handle(request("three"));
+    assert!(!s.waiting());
+    s.handle(json!({ "method": "serverRequest/resolved", "params": { "requestId": "two" } }));
+    let (q, queued) = s.pending_questions().unwrap();
+    assert_eq!(queued, 1);
+    let mut form = Form::parse(&q.input);
+    form.choose(0);
+    form.set_other(1, "Three".into());
+    assert!(s.answer_questions("codex-req-one", &form.answers()));
+    s.dismiss_questions("codex-req-three");
+    assert!(s.pending_questions().is_none());
+    let sent = drain(&rx);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0]["id"], "one");
+    assert_eq!(
+        sent[0]["result"]["answers"],
+        json!({
+            "first": { "answers": ["One, two"] }, "second": { "answers": ["Three"] }
+        })
+    );
+    assert_eq!(sent[1]["id"], "three");
+    assert_eq!(sent[1]["result"]["answers"], json!({}));
+}
+
+#[test]
+fn blocking_secret_questions_do_not_echo_the_reply_in_the_transcript() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.handle(json!({ "method": "item/completed", "params": { "item": async_message("a") } }));
+    s.handle(json!({
+        "method": "item/tool/requestUserInput", "id": 67,
+        "params": { "isBlocking": true, "questions": [
+            { "id": "key", "question": "Value?", "isSecret": true, "options": null }
+        ] }
+    }));
+    assert!(s.waiting());
+    let Some(Item::Permission { input, .. }) = s.items.last() else { panic!("expected question") };
+    let mut form = Form::parse(input);
+    assert!(form.questions[0].secret);
+    form.set_other(0, "sample, value".into());
+    s.answer_permission(s.items.len() - 1, Answer::Questions(form.answers()));
+    let reply = drain(&rx);
+    assert_eq!(reply[0]["result"]["answers"]["key"]["answers"], json!(["sample, value"]));
+    assert!(matches!(s.items.last(), Some(Item::Permission {
+        state: crate::claude::session::PermState::Allowed(note), ..
+    }) if note == "answered"));
+    assert!(!s.waiting());
+    assert_eq!(s.pending_questions().unwrap().0.id, "a");
 }
 
 #[test]

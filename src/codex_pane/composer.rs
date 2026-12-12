@@ -488,6 +488,7 @@ impl CodexPane {
         let queued = self.render_queue(cx);
         let todos = self.render_todos(cx);
         let guardian = self.render_guardian_banner(cx);
+        let questions = self.render_async_questions(window, cx);
         self.slash.shown = None;
         let popup = match () {
             _ if self.prompt.is_some() => None,
@@ -532,6 +533,7 @@ impl CodexPane {
                     .children(guardian)
                     .children(todos)
                     .children(queued)
+                    .children(questions)
                     .child(
                         div()
                             .relative()

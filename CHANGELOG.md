@@ -5,6 +5,13 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.52] - 2026-12-12
+
+### Fixed
+
+- Codex now shows nonblocking questions above the composer. Pick an option, type a reply, or dismiss the card while Codex keeps working. If the turn ends before Codex accepts a reply, the card stays available for retry (#596).
+- Codex masks answers marked secret, keeps commas inside single answers, and restores missing text when a streamed reply finishes (#596).
+
 ## [0.0.51] - 2026-12-12
 
 ### Added
@@ -1189,7 +1196,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.51...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.52...HEAD
+[0.0.52]: https://github.com/mrbergeron83/kynex/compare/v0.0.51...v0.0.52
 [0.0.51]: https://github.com/mrbergeron83/kynex/compare/v0.0.50...v0.0.51
 [0.0.50]: https://github.com/mrbergeron83/kynex/compare/v0.0.49...v0.0.50
 [0.0.49]: https://github.com/mrbergeron83/kynex/compare/v0.0.48...v0.0.49

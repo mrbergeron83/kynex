@@ -5,12 +5,13 @@
 //! types (`Item`, `Attachment`, `Answer`, `PermState`, `Timing`, `Thought`, `ContextUse`,
 //! `Init`, `TodoList`) so UI widgets stay consistent.
 
+mod async_questions;
 mod items;
 mod protocol;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -33,6 +34,7 @@ use crate::codex::app_server::{
     self, CodexState, GuardianDenial, Notice, OutgoingKind, QueuedTurn, ReviewTarget, TurnDiff,
 };
 use crate::project::{self, Mode};
+pub use async_questions::AsyncQuestions;
 
 /// How long after a failed start warming up leaves it alone; a message still tries.
 const START_BACKOFF: Duration = Duration::from_secs(30);
@@ -129,6 +131,7 @@ pub struct CodexSession {
     limits: Option<usage::Limits>,
     thread_title: Option<String>,
     notices: Vec<Notice>,
+    async_questions: VecDeque<AsyncQuestions>,
     state: CodexState,
 }
 
@@ -189,6 +192,7 @@ impl CodexSession {
             limits: None,
             thread_title: None,
             notices: Vec::new(),
+            async_questions: VecDeque::new(),
             state: CodexState::default(),
         }
     }
@@ -317,7 +321,7 @@ impl CodexSession {
     }
 
     pub fn can_sleep(&self) -> bool {
-        !self.busy && !self.waiting() && self.queue.is_empty() && !self.browser
+        !self.busy && !self.waiting() && self.async_questions.is_empty() && self.queue.is_empty() && !self.browser
     }
 
     pub fn sleep_if_idle(&mut self, after: Duration, now: Instant) -> bool {
@@ -383,7 +387,7 @@ impl CodexSession {
         }
     }
 
-    pub(super) fn begin_turn(&mut self, thread_id: &str, inputs: Vec<Value>) {
+    pub(super) fn begin_turn(&mut self, thread_id: &str, inputs: Vec<Value>) -> u64 {
         let id = self.state.alloc_id(OutgoingKind::TurnStart);
         self.state.turn_started = Some(Instant::now());
         self.busy = true;
@@ -405,6 +409,7 @@ impl CodexSession {
             &self.summary,
         );
         self.write_line(&req);
+        id
     }
 
     /// Starts Codex's built-in `review/start` code review inline in this thread.
@@ -482,10 +487,15 @@ impl CodexSession {
         let skills = self.state.skills.clone();
         let (inputs, previews) = app_server::build_user_inputs(&self.cwd, &text, attachments, &shell_blocks, &skills);
         self.items.push(Item::User { text, images: previews });
+        self.begin_steer(&tid, &turn_id, inputs);
+    }
+
+    fn begin_steer(&mut self, tid: &str, turn_id: &str, inputs: Vec<Value>) -> u64 {
         self.active_at = Instant::now();
         let id = self.state.alloc_id(OutgoingKind::TurnSteer);
-        let req = app_server::turn_steer_request(id, &tid, &turn_id, inputs);
+        let req = app_server::turn_steer_request(id, tid, turn_id, inputs);
         self.write_line(&req);
+        id
     }
 
     pub fn steer_queue(&mut self) {
@@ -564,7 +574,7 @@ impl CodexSession {
 
     pub fn answer_permission_with(&mut self, index: usize, answer: Answer, comment: &str) {
         self.perm_gen += 1;
-        let Some(Item::Permission { request_id, state, .. }) = self.items.get_mut(index) else { return };
+        let Some(Item::Permission { request_id, state, input, .. }) = self.items.get_mut(index) else { return };
         if *state != PermState::Pending {
             return;
         }
@@ -583,6 +593,11 @@ impl CodexSession {
             Answer::Project => (PermState::Allowed("always allowed".into()), None),
             Answer::Server => (PermState::Allowed("allowed this session".into()), None),
             Answer::Plan(mode) => (PermState::Allowed(format!("plan approved · {}", mode.label())), None),
+            Answer::Questions(_)
+                if input["questions"].as_array().is_some_and(|qs| qs.iter().any(|q| q["isSecret"] == true)) =>
+            {
+                (PermState::Allowed("answered".into()), None)
+            }
             Answer::Questions(answers) => {
                 let note = answers.values().filter_map(Value::as_str).collect::<Vec<_>>().join(" · ");
                 (PermState::Allowed(if note.is_empty() { "answered".into() } else { note }), None)
@@ -721,6 +736,7 @@ impl CodexSession {
         self.in_block = false;
         self.guardian_reviewing = false;
         self.cancel_permissions(|_| true);
+        self.async_questions.clear();
         self.state.reset_connection();
     }
 
