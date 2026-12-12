@@ -131,6 +131,7 @@ pub fn agent_rule(text: &str) {
         assert!(text.is_char_boundary(f.range.start) && text.is_char_boundary(f.range.end));
     }
     let _ = crate::links::file_url(text);
+    let _ = crate::links::link_target(text, Some(std::path::Path::new("/work")));
 }
 
 /// Control protocol line parser (`control::protocol`).

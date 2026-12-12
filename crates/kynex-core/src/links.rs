@@ -235,21 +235,25 @@ fn known_ext(name: &str) -> bool {
 /// `C:\x\a.rs` at line 3 on Windows. `None` for anything else, or a file on another host.
 pub fn file_url(url: &str) -> Option<FileRef> {
     let rest = url.strip_prefix("file://").or_else(|| url.strip_prefix("FILE://"))?;
-    // `file:///path` or `file://localhost/path`; another host isn't this machine's.
+    // `file:///path`, `file://localhost/path`, or `file://C:/path`; another host isn't this machine's.
     let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    if !rest.starts_with('/') {
+    if !rest.starts_with('/') && !is_drive(rest) {
         return None;
     }
     let (path, fragment) = rest.split_once('#').unwrap_or((rest, ""));
     let path = path.split('?').next().unwrap_or(path);
     let mut path = percent_decode(path)?;
     // `/C:/x` is `C:/x`.
-    if path.len() >= 3 && path.as_bytes()[2] == b':' && path.as_bytes()[1].is_ascii_alphabetic() {
+    if path.len() >= 3
+        && path.starts_with('/')
+        && path.as_bytes()[2] == b':'
+        && path.as_bytes()[1].is_ascii_alphabetic()
+    {
         path.remove(0);
     }
     let (mut line, mut col) = (None, None);
-    if let Some(l) = fragment.strip_prefix('L') {
-        let (l, c) = l.split_once('C').unwrap_or((l, ""));
+    if let Some(l) = fragment.strip_prefix('L').or_else(|| fragment.strip_prefix('l')) {
+        let (l, c) = l.split_once(['C', 'c']).unwrap_or((l, ""));
         line = l.split('-').next().and_then(|n| n.parse().ok());
         col = c.parse().ok();
     } else if let Some((p, l, c)) = line_suffix(&path) {
@@ -260,6 +264,77 @@ pub fn file_url(url: &str) -> Option<FileRef> {
         path = path.replace('/', "\\");
     }
     Some(FileRef { range: 0..url.len(), path, line, col })
+}
+
+/// Resolves a Markdown link destination (`[label](dest)`) to a local file path and optional
+/// 1-based line number, or `None` when it is an external URL (`https://`, `mailto:`, etc.)
+/// or an in-page `#anchor`. Handles `file://` URLs, relative paths (`docs/checklist.md`,
+/// `./a.rs#L12`, `README.md:10`), Windows paths (`C:/...`, `/C:/...`, `C:\...`), POSIX absolute
+/// paths, `~/...`, and percent-encoded spaces (`%20`).
+pub fn link_target(url: &str, cwd: Option<&Path>) -> Option<(PathBuf, Option<u32>)> {
+    let url = url.trim();
+    if url.is_empty() {
+        return None;
+    }
+    if let Some(f) = file_url(url) {
+        return Some((PathBuf::from(f.path), f.line));
+    }
+    if url.starts_with('#') || url.starts_with("//") || url.to_ascii_lowercase().starts_with("www.") {
+        return None;
+    }
+    if is_external_scheme(url) {
+        return None;
+    }
+    let (raw_path, fragment) = url.split_once('#').unwrap_or((url, ""));
+    let raw_path = raw_path.split('?').next().unwrap_or(raw_path);
+    if raw_path.is_empty() {
+        return None;
+    }
+    let mut path = percent_decode(raw_path).unwrap_or_else(|| raw_path.to_string());
+    if path.len() >= 3
+        && path.starts_with('/')
+        && path.as_bytes()[2] == b':'
+        && path.as_bytes()[1].is_ascii_alphabetic()
+    {
+        path.remove(0);
+    }
+    let mut line = None;
+    if let Some(l) = fragment.strip_prefix('L').or_else(|| fragment.strip_prefix('l')) {
+        let (l, _) = l.split_once(['C', 'c']).unwrap_or((l, ""));
+        line = l.split('-').next().and_then(|n| n.parse().ok());
+    } else if let Some((p, l, _)) = line_suffix(&path) {
+        line = Some(l);
+        path = p;
+    }
+    if path.is_empty() {
+        return None;
+    }
+    let resolved = if path.starts_with("~/") || path.starts_with("~\\") {
+        resolve(cwd.unwrap_or_else(|| Path::new("")), &path)
+    } else if is_drive(&path) || Path::new(&path).is_absolute() {
+        if cfg!(windows) { PathBuf::from(path.replace('/', "\\")) } else { PathBuf::from(path) }
+    } else {
+        let cwd = cwd?;
+        let norm = if cfg!(windows) { path.replace('/', "\\") } else { path };
+        resolve(cwd, &norm)
+    };
+    Some((resolved, line))
+}
+
+/// Whether `url` starts with an external URI scheme (`https://`, `vscode://`, `mailto:`, etc.)
+/// rather than a Windows drive (`C:\...`) or a filename with `:line` (`README.md:12`).
+fn is_external_scheme(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once(':') else { return false };
+    if scheme.len() < 2
+        || !scheme.as_bytes()[0].is_ascii_alphabetic()
+        || !scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    if rest.starts_with("//") {
+        return true;
+    }
+    matches!(scheme.to_ascii_lowercase().as_str(), "mailto" | "tel" | "sms" | "data" | "javascript" | "about" | "blob")
 }
 
 /// `path:12` or `path:12:5`, split; `None` when there's no line number on the end.
@@ -307,10 +382,48 @@ mod tests {
         assert_eq!((r.path, r.line, r.col), (sep("c:/Users/me/x.rs"), Some(40), Some(2)));
         let r = file_url("file://localhost/etc/hosts").unwrap();
         assert_eq!(r.path, sep("/etc/hosts"));
+        let r = file_url("file://C:/Users/me/checklist.md#L5").unwrap();
+        assert_eq!((r.path, r.line), (sep("C:/Users/me/checklist.md"), Some(5)));
         assert!(file_url("file://server/share/x").is_none());
         assert!(file_url("https://example.com/a.rs").is_none());
         assert!(file_url("file:///bad%ZZ").is_none());
         assert!(file_url("file:///trail%2").is_none());
+    }
+
+    #[test]
+    fn markdown_link_targets_resolve_local_files_and_keep_urls() {
+        let sep = |p: &str| if cfg!(windows) { p.replace('/', "\\") } else { p.to_string() };
+        let cwd = Path::new("/work/app");
+        assert_eq!(link_target("docs/checklist.md", Some(cwd)), Some((cwd.join(sep("docs/checklist.md")), None)));
+        assert_eq!(
+            link_target("./docs/roadmap.md#L12-L20", Some(cwd)),
+            Some((cwd.join(sep("docs/roadmap.md")), Some(12)))
+        );
+        assert_eq!(
+            link_target("docs/my%20notes.md#step-6", Some(cwd)),
+            Some((cwd.join(sep("docs/my notes.md")), None))
+        );
+        assert_eq!(link_target("README.md:42", Some(cwd)), Some((cwd.join("README.md"), Some(42))));
+        assert_eq!(
+            link_target("/C:/Users/me/docs/checklist.md#L7", Some(cwd)),
+            Some((PathBuf::from(sep("C:/Users/me/docs/checklist.md")), Some(7)))
+        );
+        assert_eq!(
+            link_target("C:/Users/me/docs/roadmap.md", None),
+            Some((PathBuf::from(sep("C:/Users/me/docs/roadmap.md")), None))
+        );
+        assert_eq!(
+            link_target("file:///C:/Users/me/docs/roadmap.md#L3", None),
+            Some((PathBuf::from(sep("C:/Users/me/docs/roadmap.md")), Some(3)))
+        );
+        assert_eq!(link_target("docs/checklist.md", None), None);
+        assert_eq!(link_target("https://example.com/docs/a.md", Some(cwd)), None);
+        assert_eq!(link_target("http://localhost:3000", Some(cwd)), None);
+        assert_eq!(link_target("mailto:dev@example.com", Some(cwd)), None);
+        assert_eq!(link_target("vscode://file/C:/x.rs", Some(cwd)), None);
+        assert_eq!(link_target("#section-1", Some(cwd)), None);
+        assert_eq!(link_target("//cdn.example.com/a.js", Some(cwd)), None);
+        assert_eq!(link_target("www.example.com", Some(cwd)), None);
     }
 
     fn paths(text: &str) -> Vec<(String, Option<u32>, Option<u32>)> {
