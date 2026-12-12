@@ -9,6 +9,7 @@ mod keys;
 mod mentions;
 mod menus;
 mod models;
+mod options_bar;
 mod prompts;
 mod rewind;
 mod slash;
@@ -129,6 +130,10 @@ impl CodexPane {
         let settings = ClaudeSettings::load(session.settings_folder());
         if !settings.codex_effort.is_empty() {
             session.set_effort(settings.codex_effort.clone());
+        }
+        session.set_fast(settings.codex_fast);
+        if !settings.codex_summary.is_empty() {
+            session.set_summary(settings.codex_summary.clone());
         }
 
         cx.spawn(async move |this, cx| {
@@ -281,6 +286,8 @@ impl CodexPane {
                 self.session.use_model(self.folder_model());
             }
             self.session.set_effort(self.settings.codex_effort.clone());
+            self.session.set_fast(self.settings.codex_fast);
+            self.session.set_summary(self.settings.codex_summary.clone());
         }
     }
 
@@ -293,6 +300,8 @@ impl CodexPane {
             self.session.use_model(self.folder_model());
         }
         self.session.set_effort(self.settings.codex_effort.clone());
+        self.session.set_fast(self.settings.codex_fast);
+        self.session.set_summary(self.settings.codex_summary.clone());
         cx.notify();
     }
 
@@ -362,6 +371,16 @@ impl CodexPane {
         }
         if let Some(limits) = self.session.take_limits() {
             cx.emit(CodexChatEvent::LimitsReported(limits));
+        }
+        if let Some(title) = self.session.take_thread_title() {
+            self.name = Some(title.clone());
+            if self.given_name.is_none() {
+                cx.emit(CodexChatEvent::TitleChanged(title));
+            }
+        }
+        for notice in self.session.take_notices() {
+            let toast = if notice.warning { Toast::warning(notice.text) } else { Toast::info(notice.text) };
+            self.toast(toast, cx);
         }
         self.sync(cx);
         cx.notify();
@@ -448,6 +467,7 @@ impl Render for CodexPane {
         self.sync_prompt(window, cx);
         let t = theme(cx).clone();
         let header = self.render_session_header(cx);
+        let options_bar = self.render_options_bar(cx);
         let thread = self.render_thread(window, cx);
         let find = self.focus.contains_focused(window, cx).then(|| self.render_find(cx)).flatten();
         let composer = self.render_composer(window, cx);
@@ -465,6 +485,7 @@ impl Render for CodexPane {
             .on_drop(cx.listener(Self::on_drop))
             .map(|d| self.bind_actions(d, cx))
             .child(header)
+            .child(options_bar)
             .child(
                 div()
                     .flex()

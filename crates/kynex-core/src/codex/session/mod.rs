@@ -29,7 +29,9 @@ use crate::claude::queue::Queue;
 use crate::claude::rewind;
 use crate::claude::session::{Answer, Attachment, ContextUse, Init, Item, PermState, Preview, TodoList, Wake};
 use crate::claude::usage;
-use crate::codex::app_server::{self, CodexState, OutgoingKind, QueuedTurn};
+use crate::codex::app_server::{
+    self, CodexState, GuardianDenial, Notice, OutgoingKind, QueuedTurn, ReviewTarget, TurnDiff,
+};
 use crate::project::{self, Mode};
 
 /// How long after a failed start warming up leaves it alone; a message still tries.
@@ -76,6 +78,18 @@ pub struct CodexSession {
     pub own_model: Option<String>,
     /// Reasoning effort (`""` = model default, or `"low"` / `"medium"` / `"high"` / `"xhigh"`).
     pub effort: String,
+    /// Fast mode (`serviceTier: "fast"`).
+    pub fast: bool,
+    /// Reasoning summary (`""` = model default, or `"auto"` / `"concise"` / `"detailed"` / `"none"`).
+    pub summary: String,
+    /// Latest prompt prediction from `thread/prediction/updated` (ghost text in empty composer).
+    pub prediction: Option<String>,
+    /// Live aggregated turn diff from `turn/diff/updated`.
+    pub turn_diff: Option<TurnDiff>,
+    /// Whether Codex Guardian auto-review is currently evaluating an action.
+    pub guardian_reviewing: bool,
+    /// Most recent Guardian auto-review denial so the user can inspect or approve & retry.
+    pub guardian_denial: Option<GuardianDenial>,
     /// Extra env vars passed to `codex app-server` (control socket, pane id, etc.).
     pub extra_env: Vec<(String, String)>,
     pub busy: bool,
@@ -113,6 +127,8 @@ pub struct CodexSession {
 
     init: Option<Init>,
     limits: Option<usage::Limits>,
+    thread_title: Option<String>,
+    notices: Vec<Notice>,
     state: CodexState,
 }
 
@@ -132,6 +148,12 @@ impl CodexSession {
             model: String::new(),
             own_model: None,
             effort: settings.codex_effort,
+            fast: settings.codex_fast,
+            summary: settings.codex_summary,
+            prediction: None,
+            turn_diff: None,
+            guardian_reviewing: false,
+            guardian_denial: None,
             extra_env: Vec::new(),
             busy: false,
             finished: false,
@@ -165,6 +187,8 @@ impl CodexSession {
             outbox: Vec::new(),
             init: None,
             limits: None,
+            thread_title: None,
+            notices: Vec::new(),
             state: CodexState::default(),
         }
     }
@@ -239,6 +263,14 @@ impl CodexSession {
         self.effort = effort;
     }
 
+    pub fn set_fast(&mut self, fast: bool) {
+        self.fast = fast;
+    }
+
+    pub fn set_summary(&mut self, summary: String) {
+        self.summary = summary;
+    }
+
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
     }
@@ -249,6 +281,30 @@ impl CodexSession {
 
     pub fn take_limits(&mut self) -> Option<usage::Limits> {
         self.limits.take()
+    }
+
+    pub fn take_thread_title(&mut self) -> Option<String> {
+        self.thread_title.take()
+    }
+
+    pub fn take_notices(&mut self) -> Vec<Notice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    pub fn take_prediction(&mut self) -> Option<String> {
+        self.prediction.take()
+    }
+
+    pub fn live_output(&self, item_id: &str) -> Option<&str> {
+        self.state.live_cmd_output.get(item_id).map(String::as_str).filter(|s| !s.is_empty())
+    }
+
+    pub fn live_progress(&self, item_id: &str) -> Option<&str> {
+        self.state.live_mcp_progress.get(item_id).map(String::as_str).filter(|s| !s.is_empty())
+    }
+
+    pub fn has_skill(&self, name: &str) -> bool {
+        self.state.skills.contains_key(name)
     }
 
     /// Starts `codex app-server --stdio` ahead of the first message.
@@ -300,6 +356,8 @@ impl CodexSession {
             self.queue.push(text, attachments);
             return;
         }
+        self.prediction = None;
+        self.guardian_denial = None;
         if !self.is_running() && self.stdin.is_none() {
             self.spawn();
         }
@@ -335,9 +393,83 @@ impl CodexSession {
         self.quiet_since = Instant::now();
         self.active_at = Instant::now();
         self.fork_from = None;
-        let req =
-            app_server::turn_start_request(id, thread_id, &self.cwd, inputs, &self.model, &self.effort, self.mode);
+        let req = app_server::turn_start_request(
+            id,
+            thread_id,
+            &self.cwd,
+            inputs,
+            &self.model,
+            &self.effort,
+            self.mode,
+            self.fast,
+            &self.summary,
+        );
         self.write_line(&req);
+    }
+
+    /// Starts Codex's built-in `review/start` code review inline in this thread.
+    pub fn start_review(&mut self, target: ReviewTarget) {
+        if self.busy {
+            return;
+        }
+        self.prediction = None;
+        self.guardian_denial = None;
+        if !self.is_running() && self.stdin.is_none() {
+            self.spawn();
+        }
+        self.items.push(Item::User { text: target.summary(), images: Vec::new() });
+        if let Some(tid) = self.state.thread_id.clone() {
+            self.begin_review(&tid, &target);
+        } else {
+            self.state.pending_review = Some(target);
+            self.busy = true;
+            self.talked = true;
+            self.conversation = true;
+            self.answered = false;
+            self.quiet_since = Instant::now();
+            self.active_at = Instant::now();
+        }
+    }
+
+    pub(super) fn begin_review(&mut self, thread_id: &str, target: &ReviewTarget) {
+        let id = self.state.alloc_id(OutgoingKind::ReviewStart);
+        self.state.turn_started = Some(Instant::now());
+        self.busy = true;
+        self.talked = true;
+        self.conversation = true;
+        self.answered = false;
+        self.quiet_since = Instant::now();
+        self.active_at = Instant::now();
+        self.fork_from = None;
+        let req = app_server::review_start_request(id, thread_id, target);
+        self.write_line(&req);
+    }
+
+    /// Approves a Guardian-denied action (`thread/approveGuardianDeniedAction`) or sends a retry nudge.
+    pub fn approve_guardian_denied(&mut self) -> bool {
+        let Some(denial) = self.guardian_denial.take() else { return false };
+        let Some(tid) = self.state.thread_id.clone() else { return false };
+        if let Some(event) = denial.event {
+            let id = self.state.alloc_id(OutgoingKind::ApproveGuardian);
+            self.write_line(&app_server::approve_guardian_request(id, &tid, event));
+        } else {
+            self.send(format!("I approve the blocked action ({}). Please proceed.", denial.summary), Vec::new());
+        }
+        true
+    }
+
+    pub fn dismiss_guardian_denial(&mut self) {
+        self.guardian_denial = None;
+    }
+
+    /// Reloads Codex's MCP server configuration live (`config/mcpServer/reload`).
+    pub fn reload_mcp(&mut self) -> bool {
+        if !self.is_running() && self.stdin.is_none() {
+            return false;
+        }
+        let id = self.state.alloc_id(OutgoingKind::McpReload);
+        self.write_line(&app_server::mcp_reload_request(id));
+        true
     }
 
     /// Steers an active turn (`turn/steer`), falling back to `send` if idle.
@@ -415,6 +547,8 @@ impl CodexSession {
     }
 
     pub fn revert_to(&mut self, before_turn_id: &str) {
+        self.prediction = None;
+        self.guardian_denial = None;
         if !self.is_running() && self.stdin.is_none() {
             self.spawn();
         }
@@ -585,6 +719,7 @@ impl CodexSession {
         self.busy = false;
         self.ready = false;
         self.in_block = false;
+        self.guardian_reviewing = false;
         self.cancel_permissions(|_| true);
         self.state.reset_connection();
     }
@@ -610,10 +745,13 @@ impl CodexSession {
     }
 
     pub(super) fn spawn_init(&mut self) {
-        let default_effort = project::ClaudeSettings::load(self.settings_folder()).codex_effort;
+        let settings = project::ClaudeSettings::load(self.settings_folder());
         self.state.reset_connection();
         if self.effort.is_empty() {
-            self.effort = default_effort;
+            self.effort = settings.codex_effort;
+        }
+        if self.summary.is_empty() {
+            self.summary = settings.codex_summary;
         }
         let id = self.state.alloc_id(OutgoingKind::Initialize);
         self.write_line(&app_server::initialize_request(id));

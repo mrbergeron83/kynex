@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gpui::{AnyElement, Bounds, Context, Focusable, Pixels, Window, point, prelude::*};
 use kynex_core::claude::commands::{self, Action, Commands, SlashCommand};
-use kynex_core::codex::app_server;
+use kynex_core::codex::app_server::{self, ReviewTarget};
 use kynex_core::toasts::Toast;
 
 use super::menus::Menu;
@@ -13,7 +13,7 @@ use crate::ui::completions::{Completion, completions};
 use crate::ui::px;
 
 pub(crate) struct Slash {
-    commands: Rc<Commands>,
+    pub(super) commands: Rc<Commands>,
     matches: Option<Matches>,
     selected: usize,
     query: String,
@@ -150,6 +150,36 @@ impl CodexPane {
             cx.notify();
             return true;
         }
+        if name.eq_ignore_ascii_case("review") {
+            let trimmed = args.trim();
+            let target = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("uncommitted") {
+                ReviewTarget::UncommittedChanges
+            } else if let Some(branch) = trimmed.strip_prefix("branch ").map(str::trim).filter(|s| !s.is_empty()) {
+                ReviewTarget::BaseBranch(branch.to_string())
+            } else if let Some(sha) = trimmed.strip_prefix("commit ").map(str::trim).filter(|s| !s.is_empty()) {
+                ReviewTarget::Commit { sha: sha.to_string(), title: None }
+            } else {
+                ReviewTarget::Custom(trimmed.to_string())
+            };
+            self.start_review(target, cx);
+            return true;
+        }
+        if name.eq_ignore_ascii_case("fast") {
+            let arg = args.trim();
+            match arg.to_ascii_lowercase().as_str() {
+                "" => self.toggle_fast(cx),
+                "on" | "true" | "1" => self.set_fast(true, cx),
+                "off" | "false" | "0" => self.set_fast(false, cx),
+                _ => self.toast(Toast::warning("Usage: /fast [on|off]"), cx),
+            }
+            cx.notify();
+            return true;
+        }
+        if name.eq_ignore_ascii_case("mode") {
+            self.open_menu_at_composer(Menu::Mode, cx);
+            cx.notify();
+            return true;
+        }
         match commands::action(name, args) {
             Action::Send => return false,
             Action::NewSession => {
@@ -194,9 +224,8 @@ impl CodexPane {
                 );
             }
             Action::Reconnect(server) => {
-                if self.session.is_running() {
-                    self.session.refresh_mcp();
-                    self.toast(Toast::info(format!("Refreshing MCP servers ({server})…")), cx);
+                if self.session.reload_mcp() {
+                    self.toast(Toast::info(format!("Reloading MCP servers ({server})…")), cx);
                 } else {
                     self.toast(Toast::warning("Codex isn't running in this session; its servers start with it."), cx);
                 }

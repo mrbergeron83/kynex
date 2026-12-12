@@ -4131,7 +4131,7 @@ dependencies = [
 
 [[package]]
 name = "kynex"
-version = "0.0.48"
+version = "0.0.49"
 dependencies = [
  "async-channel",
  "gpui-pre",

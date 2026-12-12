@@ -104,7 +104,7 @@ impl CodexPane {
         let t = theme(cx).clone();
         let key = self.key();
         let ix = call.ix;
-        let Some(Item::ToolUse { name, summary, input, .. }) = self.session.items.get(ix) else {
+        let Some(Item::ToolUse { id: call_id, name, summary, input, .. }) = self.session.items.get(ix) else {
             return div().into_any_element();
         };
         let result = call.result.and_then(|r| match self.session.items.get(r) {
@@ -112,6 +112,8 @@ impl CodexPane {
             _ => None,
         });
         let running = self.session.busy && result.is_none();
+        let live_progress = running.then(|| self.session.live_progress(call_id).map(str::to_string)).flatten();
+        let live_output = running.then(|| self.session.live_output(call_id).map(str::to_string)).flatten();
         let failed = result.is_some_and(|(_, _, _, e)| e);
         let expanded = self.expand_tools || self.expanded.contains(&ix);
         let parsed = serde_json::from_str::<serde_json::Value>(input).ok();
@@ -174,6 +176,10 @@ impl CodexPane {
             .when(running, |d| d.child(spinner(("codex-tool-spin", ix), t.accent, px(12.))))
             .child(div().flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(label))
             .child(summary_el)
+            .children(
+                live_progress
+                    .map(|msg| div().flex_none().max_w(px(240.)).truncate().text_xs().text_color(t.accent).child(msg)),
+            )
             .children(permission.map(|(note, color)| div().flex_none().text_xs().text_color(color).child(note)))
             .children(error_mark)
             .children(stat_lines.filter(|&(add, del)| add + del > 0).map(|(add, del)| diff_stat_badge(add, del, &t)))
@@ -200,6 +206,11 @@ impl CodexPane {
             }
             if let Some((r, content, _, _)) = result.filter(|&(_, _, _, e)| shows_result(name, e)) {
                 body.push(code_box(("codex-result-body", r).into(), content.clone(), (key, r), &t).into_any_element());
+            } else if let Some(streamed) = live_output {
+                body.push(
+                    code_box(("codex-live-output", ix).into(), streamed, (key, ix.wrapping_add(1_000_000)), &t)
+                        .into_any_element(),
+                );
             }
         }
         div().flex().flex_col().child(head).children(body).into_any_element()

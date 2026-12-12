@@ -582,6 +582,7 @@ impl KynexApp {
                 | agent_cli::AGY_OPENROUTER
                 | agent_cli::GROK
                 | agent_cli::CODEX
+                | agent_cli::CODEX_CLI
         );
         if !primary && self.agent_rules.is_empty() {
             return;

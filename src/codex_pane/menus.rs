@@ -1,15 +1,17 @@
-//! Composer popup menus for [`CodexPane`]: Model, Reasoning Effort, Permission Mode,
-//! and `#` Memory (`AGENTS.md` / `AGENTS.override.md` / `~/.codex/AGENTS.md`).
+//! Popup menus for [`CodexPane`]: Model, Reasoning Effort, Reasoning Summary,
+//! Sandbox & Approval Mode, Built-in Code Review, and `#` Memory (`AGENTS.md`).
 
 use std::path::PathBuf;
 
-use gpui::{Anchor, AnyElement, Context, Pixels, Point, SharedString, anchored, deferred, div, prelude::*};
+use gpui::{Anchor, AnyElement, Context, Focusable, Pixels, Point, SharedString, anchored, deferred, div, prelude::*};
 use kynex_core::claude::input::input_mode::{InputMode, Submit};
 use kynex_core::claude::input::memory::{self, Target};
+use kynex_core::codex::app_server::ReviewTarget;
 use kynex_core::project::Mode;
 use kynex_core::toasts::Toast;
 
 use super::CodexPane;
+use super::options_bar::{sandbox_mode_label, summary_name};
 use crate::theme::theme;
 use crate::ui::motion::pop;
 use crate::ui::{Tooltip, menu_item, popover, px};
@@ -19,6 +21,8 @@ pub enum Menu {
     Model,
     Mode,
     Effort,
+    Summary,
+    Review,
     Memory,
 }
 
@@ -26,12 +30,20 @@ pub enum Menu {
 pub struct OpenMenu {
     which: Menu,
     at: Point<Pixels>,
+    anchor: Anchor,
 }
 
 impl CodexPane {
     pub(super) fn open_menu(&mut self, which: Menu, at: Point<Pixels>, cx: &mut Context<Self>) {
-        self.menu =
-            if self.menu.as_ref().is_some_and(|m| m.which == which) { None } else { Some(OpenMenu { which, at }) };
+        self.open_menu_at(which, at, Anchor::BottomLeft, cx);
+    }
+
+    pub(super) fn open_menu_at(&mut self, which: Menu, at: Point<Pixels>, anchor: Anchor, cx: &mut Context<Self>) {
+        self.menu = if self.menu.as_ref().is_some_and(|m| m.which == which) {
+            None
+        } else {
+            Some(OpenMenu { which, at, anchor })
+        };
         cx.notify();
     }
 
@@ -85,7 +97,7 @@ impl CodexPane {
             .into_iter()
             .enumerate()
             .map(|(n, m)| {
-                menu_item(("codex-mode", n), m.label(), current == m, cx)
+                menu_item(("codex-mode", n), sandbox_mode_label(m), current == m, cx)
                     .h_auto()
                     .py_1()
                     .child(div())
@@ -94,6 +106,73 @@ impl CodexPane {
                         this.session.set_mode(m);
                         this.menu = None;
                         cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn summary_items(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let current = self.settings.codex_summary.clone();
+        const LEVELS: [(&str, &str); 5] = [
+            ("", "Use model's default reasoning summary"),
+            ("auto", "Let Codex choose summary detail"),
+            ("concise", "Short high-level reasoning summary"),
+            ("detailed", "Full step-by-step reasoning summary"),
+            ("none", "Hide reasoning summaries"),
+        ];
+        LEVELS
+            .into_iter()
+            .enumerate()
+            .map(|(n, (id, tip))| {
+                menu_item(("codex-summary", n), summary_name(id), current == id, cx)
+                    .tooltip(Tooltip::text(tip))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.set_summary(id.to_string(), cx);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn review_items(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let busy = self.session.busy;
+        let entries: [(&str, &str, Option<ReviewTarget>); 4] = [
+            (
+                "Uncommitted changes",
+                "Review staged, unstaged, and untracked changes in this workspace",
+                Some(ReviewTarget::UncommittedChanges),
+            ),
+            (
+                "Against main",
+                "Review changes relative to the main branch",
+                Some(ReviewTarget::BaseBranch("main".into())),
+            ),
+            (
+                "Against master",
+                "Review changes relative to the master branch",
+                Some(ReviewTarget::BaseBranch("master".into())),
+            ),
+            ("Custom instructions…", "Type `/review <instructions>` in the composer", None),
+        ];
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(n, (label, tip, target))| {
+                menu_item(("codex-review", n), label, false, cx)
+                    .tooltip(Tooltip::text(if busy { "Wait for the current turn to finish" } else { tip }))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.menu = None;
+                        match &target {
+                            Some(t) => this.start_review(t.clone(), cx),
+                            None => {
+                                this.composer.update(cx, |c, cx| c.set_text("/review ", cx));
+                                this.composer.read(cx).focus_handle(cx).focus(window, cx);
+                                cx.notify();
+                            }
+                        }
                     }))
                     .into_any_element()
             })
@@ -147,7 +226,7 @@ impl CodexPane {
 
     pub(super) fn render_menu(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open = self.menu.as_ref()?;
-        let (which, at) = (open.which, open.at);
+        let (which, at, anchor) = (open.which, open.at, open.anchor);
         let items: Vec<AnyElement> = match which {
             Menu::Model => {
                 let mut items = vec![self.model_scope(cx)];
@@ -156,21 +235,29 @@ impl CodexPane {
             }
             Menu::Mode => self.mode_items(cx),
             Menu::Effort => self.effort_items(cx),
+            Menu::Summary => self.summary_items(cx),
+            Menu::Review => self.review_items(cx),
             Menu::Memory => self.memory_items(cx),
         };
+        let min_w = match which {
+            Menu::Model => 300.,
+            Menu::Mode | Menu::Review => 240.,
+            _ => 200.,
+        };
+        let y_shift = if anchor == Anchor::TopLeft { gpui::px(4.) } else { gpui::px(-4.) };
         Some(
             deferred(
-                anchored().position(at).anchor(Anchor::BottomLeft).snap_to_window_with_margin(gpui::px(8.)).child(pop(
+                anchored().position(at).anchor(anchor).snap_to_window_with_margin(gpui::px(8.)).child(pop(
                     SharedString::from(format!("codex-menu-in-{which:?}")),
                     popover(cx)
-                        .min_w(px(if which == Menu::Model { 300. } else { 200. }))
+                        .min_w(px(min_w))
                         .occlude()
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                             this.menu = None;
                             cx.notify();
                         }))
                         .children(items),
-                    gpui::px(-4.),
+                    y_shift,
                     None,
                 )),
             )

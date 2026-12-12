@@ -208,11 +208,14 @@ pub fn codex_app_server(text: &str) {
             let _ = app_server::parse_mcp_servers(&v);
             let _ = app_server::parse_rate_limits(&v);
             let _ = app_server::parse_plan(&v);
+            let _ = app_server::format_guardian_action(&v);
             s.handle(v);
         }
         let _ = s.pulse().map(|p| p.label("Codex"));
     }
     let _ = app_server::linked_image_paths(&PathBuf::new(), text);
+    let _ = app_server::mentioned_skill_names(text);
+    let _ = app_server::parse_turn_diff(text);
     let _ = mcp::health(&s.mcp);
     let _ = transcript::rows(&s.items);
 }

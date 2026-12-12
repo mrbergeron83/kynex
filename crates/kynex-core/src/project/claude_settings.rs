@@ -195,6 +195,12 @@ pub struct ClaudeSettings {
     /// The reasoning effort its new Codex sessions start on; empty is Codex's default.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub codex_effort: String,
+    /// Fast mode (`serviceTier: "fast"`) for this project's Codex sessions.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub codex_fast: bool,
+    /// Reasoning summary level (`""` = model default, `"auto"`, `"concise"`, `"detailed"`, `"none"`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub codex_summary: String,
     /// Thinking turned off for this project's sessions (the composer's switch).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub thinking_off: bool,

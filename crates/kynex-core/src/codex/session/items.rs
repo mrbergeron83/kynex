@@ -144,6 +144,7 @@ impl CodexSession {
                 self.items.push(Item::ToolUse { id: id.clone(), name: "Patch".into(), summary, input, timing });
             }
             "mcpToolCall" => {
+                self.state.live_mcp_progress.remove(&id);
                 let server = item["server"].as_str().unwrap_or("mcp");
                 let tool = item["tool"].as_str().unwrap_or("call");
                 let name = format!("mcp__{server}__{tool}");
@@ -260,6 +261,7 @@ impl CodexSession {
                 self.items.push(Item::ToolResult { id, content, images: Vec::new(), is_error });
             }
             "mcpToolCall" => {
+                self.state.live_mcp_progress.remove(&id);
                 let server = item["server"].as_str().unwrap_or("mcp");
                 let tool = item["tool"].as_str().unwrap_or("call");
                 let name = format!("mcp__{server}__{tool}");
@@ -368,6 +370,15 @@ impl CodexSession {
                     images: Vec::new(),
                     is_error: status == "failed",
                 });
+            }
+            "exitedReviewMode" => {
+                if let Some(review) = item["review"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    let already_shown =
+                        matches!(self.items.last(), Some(Item::Assistant(last)) if last.trim() == review);
+                    if !already_shown {
+                        self.items.push(Item::Assistant(review.to_string()));
+                    }
+                }
             }
             _ if live => {}
             _ => {}

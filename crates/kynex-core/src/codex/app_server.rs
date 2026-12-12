@@ -61,6 +61,7 @@ pub enum OutgoingKind {
     ModelList,
     SkillsList,
     McpStatus,
+    McpReload,
     RateLimits,
     ThreadStart,
     ThreadResume,
@@ -69,9 +70,69 @@ pub enum OutgoingKind {
     TurnStart,
     TurnSteer,
     TurnInterrupt,
+    ReviewStart,
+    ApproveGuardian,
     ThreadCompact,
     ThreadRevert,
     ThreadSetName,
+}
+
+/// Target for Codex's native `review/start` code-review flow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewTarget {
+    UncommittedChanges,
+    BaseBranch(String),
+    Commit { sha: String, title: Option<String> },
+    Custom(String),
+}
+
+impl ReviewTarget {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Self::UncommittedChanges => json!({ "type": "uncommittedChanges" }),
+            Self::BaseBranch(branch) => json!({ "type": "baseBranch", "branch": branch }),
+            Self::Commit { sha, title } => json!({ "type": "commit", "sha": sha, "title": title }),
+            Self::Custom(instructions) => json!({ "type": "custom", "instructions": instructions }),
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        match self {
+            Self::UncommittedChanges => "Review uncommitted changes".into(),
+            Self::BaseBranch(b) => format!("Review changes against {b}"),
+            Self::Commit { sha, title } => match title.as_deref().filter(|t| !t.is_empty()) {
+                Some(t) => format!("Review commit {} ({t})", &sha[..sha.len().min(8)]),
+                None => format!("Review commit {}", &sha[..sha.len().min(8)]),
+            },
+            Self::Custom(s) => format!("Review: {s}"),
+        }
+    }
+}
+
+/// Aggregated diff summary from `turn/diff/updated`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TurnDiff {
+    pub add: usize,
+    pub del: usize,
+    pub files: Vec<String>,
+    pub raw: String,
+}
+
+/// A Guardian auto-review denial that the user can inspect or approve & retry.
+#[derive(Clone, Debug)]
+pub struct GuardianDenial {
+    pub review_id: String,
+    pub summary: String,
+    pub rationale: String,
+    pub risk_level: Option<String>,
+    pub event: Option<Value>,
+}
+
+/// A non-blocking notice from `codex app-server` (reroute, warning, configWarning, deprecation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub warning: bool,
+    pub text: String,
 }
 
 /// Per-session state for a live `codex app-server --stdio` connection.
@@ -87,10 +148,14 @@ pub struct CodexState {
     pub live_items: HashMap<String, usize>,
     /// Live `itemId` -> accumulated command stdout/stderr deltas while running.
     pub live_cmd_output: HashMap<String, String>,
+    /// Live `itemId` -> latest MCP tool progress status line while running.
+    pub live_mcp_progress: HashMap<String, String>,
     /// Live `itemId` -> latest `fileChange` payload (so `fileChange/requestApproval` can show diffs!).
     pub live_file_changes: HashMap<String, Value>,
     /// Turns queued before `thread/start` / `resume` / `fork` completed.
     pub pending_turns: Vec<QueuedTurn>,
+    /// Pending `review/start` target queued while `thread/start` is still in flight.
+    pub pending_review: Option<ReviewTarget>,
     /// Skills returned by `skills/list`: skill name -> `SKILL.md` path.
     pub skills: HashMap<String, PathBuf>,
     /// Slash commands accumulated from `skills/list` (held until merged with `models`).
@@ -120,8 +185,10 @@ impl Default for CodexState {
             pending_requests: HashMap::new(),
             live_items: HashMap::new(),
             live_cmd_output: HashMap::new(),
+            live_mcp_progress: HashMap::new(),
             live_file_changes: HashMap::new(),
             pending_turns: Vec::new(),
+            pending_review: None,
             skills: HashMap::new(),
             init_commands: Vec::new(),
             init_models: Vec::new(),
@@ -149,8 +216,10 @@ impl CodexState {
         self.pending_requests.clear();
         self.live_items.clear();
         self.live_cmd_output.clear();
+        self.live_mcp_progress.clear();
         self.live_file_changes.clear();
         self.pending_turns.clear();
+        self.pending_review = None;
     }
 }
 
@@ -234,6 +303,7 @@ pub fn thread_fork_request(id: u64, thread_id: &str, cwd: &Path, model: &str, mo
     json!({ "id": id, "method": "thread/fork", "params": params })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn turn_start_request(
     id: u64,
     thread_id: &str,
@@ -242,6 +312,8 @@ pub fn turn_start_request(
     model: &str,
     effort: &str,
     mode: Mode,
+    fast: bool,
+    summary: &str,
 ) -> Value {
     let (approval, _, sandbox_policy, reviewer) = mode_params(mode);
     let mut params = json!({
@@ -258,7 +330,40 @@ pub fn turn_start_request(
     if !effort.trim().is_empty() {
         params["effort"] = json!(effort.trim());
     }
+    if fast {
+        params["serviceTier"] = json!("fast");
+    }
+    if !summary.trim().is_empty() {
+        params["summary"] = json!(summary.trim());
+    }
     json!({ "id": id, "method": "turn/start", "params": params })
+}
+
+pub fn review_start_request(id: u64, thread_id: &str, target: &ReviewTarget) -> Value {
+    json!({
+        "id": id,
+        "method": "review/start",
+        "params": {
+            "threadId": thread_id,
+            "delivery": "inline",
+            "target": target.to_json(),
+        }
+    })
+}
+
+pub fn approve_guardian_request(id: u64, thread_id: &str, event: Value) -> Value {
+    json!({
+        "id": id,
+        "method": "thread/approveGuardianDeniedAction",
+        "params": {
+            "threadId": thread_id,
+            "event": event,
+        }
+    })
+}
+
+pub fn mcp_reload_request(id: u64) -> Value {
+    json!({ "id": id, "method": "config/mcpServer/reload", "params": {} })
 }
 
 pub fn turn_steer_request(id: u64, thread_id: &str, turn_id: &str, input: Vec<Value>) -> Value {
@@ -359,15 +464,30 @@ pub fn build_user_inputs(
         }
     }
 
-    // Attach skill input if the prompt starts with `/skill-name`.
+    // Attach skill inputs for leading `/skill-name` and inline `$skill-name` mentions.
+    let mut attached_skills: Vec<String> = Vec::new();
     if let Some((name, _)) = crate::claude::commands::parse(text)
         && let Some(skill_path) = skills.get(name)
     {
+        attached_skills.push(name.to_string());
         inputs.push(json!({
             "type": "skill",
             "name": name,
             "path": skill_path.to_string_lossy(),
         }));
+    }
+    for name in mentioned_skill_names(text) {
+        if attached_skills.iter().any(|s| s == name) {
+            continue;
+        }
+        if let Some(skill_path) = skills.get(name) {
+            attached_skills.push(name.to_string());
+            inputs.push(json!({
+                "type": "skill",
+                "name": name,
+                "path": skill_path.to_string_lossy(),
+            }));
+        }
     }
 
     let mut combined = String::new();
@@ -513,6 +633,8 @@ pub fn parse_skills(result: &Value) -> (Vec<SlashCommand>, HashMap<String, PathB
 
 fn codex_builtin_commands() -> Vec<SlashCommand> {
     [
+        ("review", "Run Codex's built-in code review", "[uncommitted|branch <name>|commit <sha>|<instructions>]"),
+        ("fast", "Toggle Codex Fast mode (serviceTier: fast)", "[on|off]"),
         ("compact", "Summarize conversation to free context window", ""),
         ("clear", "Start a fresh Codex conversation in this pane", ""),
         ("fork", "Fork this conversation into a new session", ""),
@@ -530,6 +652,97 @@ fn codex_builtin_commands() -> Vec<SlashCommand> {
         aliases: Vec::new(),
     })
     .collect()
+}
+
+/// Extracts `$skill-name` mentions from a user prompt.
+pub fn mentioned_skill_names(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && (i == 0 || bytes[i - 1].is_ascii_whitespace() || bytes[i - 1] == b'(') {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'-' | b'_' | b':'))
+            {
+                end += 1;
+            }
+            if end > start {
+                let name = &text[start..end];
+                if !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Parses a unified diff from `turn/diff/updated` into line stats and changed file paths.
+pub fn parse_turn_diff(diff: &str) -> TurnDiff {
+    let mut add = 0usize;
+    let mut del = 0usize;
+    let mut files: Vec<String> = Vec::new();
+    for line in diff.lines() {
+        if let Some(rest) = line.strip_prefix("+++ ") {
+            let path = rest.split('\t').next().unwrap_or(rest).trim();
+            let path = path.strip_prefix("b/").unwrap_or(path);
+            if !path.is_empty() && path != "/dev/null" && !files.iter().any(|f| f == path) {
+                files.push(path.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("diff --git ") {
+            if let Some(b) = rest.split_whitespace().nth(1) {
+                let path = b.strip_prefix("b/").unwrap_or(b);
+                if !path.is_empty() && !files.iter().any(|f| f == path) {
+                    files.push(path.to_string());
+                }
+            }
+        } else if line.starts_with('+') && !line.starts_with("+++") {
+            add += 1;
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            del += 1;
+        }
+    }
+    TurnDiff { add, del, files, raw: diff.to_string() }
+}
+
+/// Human-readable summary of a `GuardianApprovalReviewAction` JSON object.
+pub fn format_guardian_action(action: &Value) -> String {
+    match action["type"].as_str() {
+        Some("command") => action["command"].as_str().unwrap_or("shell command").to_string(),
+        Some("execve") => {
+            let prog = action["program"].as_str().unwrap_or("command");
+            let argv = action["argv"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            if argv.is_empty() { prog.to_string() } else { argv }
+        }
+        Some("applyPatch") => {
+            let n = action["files"].as_array().map_or(0, Vec::len);
+            if n == 1 {
+                action["files"][0].as_str().map(short_file_name).unwrap_or("file patch").to_string()
+            } else if n > 1 {
+                format!("patch {n} files")
+            } else {
+                "apply file patch".into()
+            }
+        }
+        Some("networkAccess") => {
+            let target = action["target"].as_str().unwrap_or("network");
+            format!("network access to {target}")
+        }
+        Some("mcpToolCall") => {
+            let server = action["server"].as_str().unwrap_or("mcp");
+            let tool = action["toolName"].as_str().unwrap_or("tool");
+            format!("{server} / {tool}")
+        }
+        Some(other) => other.to_string(),
+        None => "blocked action".into(),
+    }
 }
 
 /// Parses Codex's `mcpServerStatus/list` result into Kynex's MCP server & tool lists.

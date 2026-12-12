@@ -6,13 +6,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, ExternalPaths, Focusable, Image, ImageFormat, KeyDownEvent, PathPromptOptions,
-    Window, canvas, deferred, div, img, prelude::*,
+    AnyElement, ClickEvent, Context, ExternalPaths, Focusable, FontWeight, Image, ImageFormat, KeyDownEvent,
+    MouseButton, PathPromptOptions, Window, canvas, deferred, div, img, prelude::*,
 };
 use kynex_core::claude::attach::{is_image, prepare_image};
 use kynex_core::claude::input::input_mode::{InputMode, Submit};
 use kynex_core::claude::input::shell;
 use kynex_core::claude::session::Attachment;
+use kynex_core::codex::app_server::ReviewTarget;
 use kynex_core::project::Mode;
 use kynex_core::toasts::Toast;
 
@@ -75,6 +76,128 @@ impl CodexPane {
         self.follow_tail(cx);
         self.sync(cx);
         cx.notify();
+    }
+
+    pub(super) fn start_review(&mut self, target: ReviewTarget, cx: &mut Context<Self>) {
+        if self.session.busy {
+            self.toast(Toast::info("Wait for the current turn to finish before starting a review."), cx);
+            return;
+        }
+        let model = self.active_model();
+        self.session.use_model(model);
+        self.session.start_review(target);
+        self.follow_tail(cx);
+        self.sync(cx);
+        cx.notify();
+    }
+
+    pub(super) fn accept_prediction(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.input_mode != InputMode::Prompt || !self.composer.read(cx).text().is_empty() {
+            return false;
+        }
+        let Some(pred) = self.session.take_prediction() else { return false };
+        self.composer.update(cx, |c, cx| c.set_text(pred, cx));
+        cx.notify();
+        true
+    }
+
+    fn render_guardian_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let t = theme(cx).clone();
+        if self.session.guardian_reviewing {
+            return Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1p5()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(t.warning.opacity(0.4))
+                    .bg(t.warning.opacity(0.08))
+                    .child(spinner("codex-guardian-spin", t.warning, px(12.)))
+                    .child(icon(Icon::Shield, t.warning).size_3())
+                    .child(div().text_xs().text_color(t.text_muted).child("Guardian is reviewing this action…"))
+                    .into_any_element(),
+            );
+        }
+        let denial = self.session.guardian_denial.as_ref()?;
+        let risk = denial.risk_level.clone();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_md()
+                .border_1()
+                .border_color(t.warning.opacity(0.5))
+                .bg(t.warning.opacity(0.1))
+                .child(icon(Icon::Shield, t.warning).size_4().flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(t.text)
+                                        .truncate()
+                                        .child(format!("Guardian blocked: {}", denial.summary)),
+                                )
+                                .when_some(risk, |d, r| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px_1p5()
+                                            .rounded_sm()
+                                            .bg(t.warning.opacity(0.2))
+                                            .text_xs()
+                                            .font_family(mono())
+                                            .text_color(t.warning)
+                                            .child(r),
+                                    )
+                                }),
+                        )
+                        .child(div().text_xs().text_color(t.text_muted).child(denial.rationale.clone())),
+                )
+                .child(
+                    ghost_button("codex-guardian-approve", cx)
+                        .h(px(24.))
+                        .px_2()
+                        .bg(t.warning.opacity(0.18))
+                        .text_color(t.text)
+                        .font_weight(FontWeight::MEDIUM)
+                        .child("Approve & continue")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.session.approve_guardian_denied() {
+                                this.follow_tail(cx);
+                                this.sync(cx);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    icon_button("codex-guardian-dismiss", Icon::Close, cx)
+                        .size(px(22.))
+                        .tooltip(Tooltip::text("Dismiss"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.session.dismiss_guardian_denial();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     pub(super) fn run_shell(&mut self, command: String, cx: &mut Context<Self>) {
@@ -364,6 +487,7 @@ impl CodexPane {
         let t = theme(cx).clone();
         let queued = self.render_queue(cx);
         let todos = self.render_todos(cx);
+        let guardian = self.render_guardian_banner(cx);
         self.slash.shown = None;
         let popup = match () {
             _ if self.prompt.is_some() => None,
@@ -397,19 +521,22 @@ impl CodexPane {
         };
         let max_prose = self.column.max_prose();
         let shell = |child: AnyElement, focused: bool, needs_you: bool| {
-            div().flex_none().w_full().flex().justify_center().px_6().pb_4().pt_1().child(
+            div().flex_none().w_full().min_w_0().flex().justify_center().px_4().pb_3().pt_1().child(
                 div()
                     .w_full()
+                    .min_w_0()
                     .when_some(max_prose, |d, w| d.max_w(px(w)))
                     .flex()
                     .flex_col()
                     .gap_1p5()
+                    .children(guardian)
                     .children(todos)
                     .children(queued)
                     .child(
                         div()
                             .relative()
                             .w_full()
+                            .min_w_0()
                             .child(
                                 canvas(
                                     move |bounds, _, cx| {
@@ -428,7 +555,8 @@ impl CodexPane {
                                     popup_leaving,
                                 )))
                             })
-                            .p_3()
+                            .px_3()
+                            .py_2()
                             .rounded_lg()
                             .border_1()
                             .border_color(match colour {
@@ -460,21 +588,33 @@ impl CodexPane {
         let effort_label = if self.settings.codex_effort.is_empty() {
             "Effort".to_string()
         } else {
-            format!("{} effort", models::effort_name(&self.settings.codex_effort))
+            models::effort_name(&self.settings.codex_effort)
         };
+        let fast = self.settings.codex_fast;
         let chip_tip = if own_model {
             "Model pinned to this session; applies from the next turn"
         } else {
             "Model for this project's Codex sessions; applies from the next turn"
         };
-        let placeholder = if self.input_mode != InputMode::Prompt {
-            self.input_mode.placeholder()
+        let mode_color = match mode {
+            Mode::Plan => t.info,
+            Mode::Bypass => t.error,
+            Mode::Auto => t.accent,
+            _ => t.text_muted,
+        };
+        let is_empty = self.composer.read(cx).text().is_empty();
+        let prediction =
+            (self.input_mode == InputMode::Prompt && is_empty).then(|| self.session.prediction.clone()).flatten();
+        let placeholder: String = if self.input_mode != InputMode::Prompt {
+            self.input_mode.placeholder().into()
         } else if self.rewinding() {
-            "Pick a message to go back to · Esc to cancel"
+            "Pick a message to go back to · Esc to cancel".into()
         } else if self.history_searching() {
-            "Search what you've sent…"
+            "Search what you've sent…".into()
+        } else if let Some(pred) = &prediction {
+            format!("{pred}  · Tab to accept")
         } else {
-            "Ask Codex to do something in this project…"
+            "Ask Codex to do something in this project…".into()
         };
         self.composer.update(cx, |c, _| c.set_placeholder(placeholder));
         let mode_badge = mode_badge_view(self.input_mode, &t);
@@ -581,16 +721,29 @@ impl CodexPane {
                     )
             }))
         });
+        let composer_scroll = self.composer.read(cx).scroll_handle().clone();
         let field = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1p5()
             .children(chips)
             .children(mode_badge)
             .child(
                 div()
+                    .id("codex-composer-scroll")
+                    .w_full()
+                    .min_h(px(28.))
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .track_scroll(&composer_scroll)
                     .text_sm()
                     .text_color(t.text)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, window, cx| {
+                            this.composer.read(cx).focus_handle(cx).focus(window, cx);
+                        }),
+                    )
                     .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                         let k = &ev.keystroke;
                         if k.key == "enter" && !k.modifiers.shift {
@@ -634,6 +787,7 @@ impl CodexPane {
                                     || this.history_search_accept(cx)
                                     || this.slash_accept(false, window, cx)
                                     || this.mention_accept(window, cx)
+                                    || this.accept_prediction(cx)
                             }
                             "enter" if !k.modifiers.shift => {
                                 this.rewind_accept(cx)
@@ -669,52 +823,100 @@ impl CodexPane {
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap_1()
                     .child(
-                        icon_button("codex-attach", Icon::Paperclip, cx)
-                            .tooltip(Tooltip::with_meta("Attach images or files", "or paste / drop them"))
-                            .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
-                    )
-                    .child(
-                        ghost_button("codex-model", cx)
-                            .text_color(t.text_muted)
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
                             .gap_1()
-                            .when(own_model, |d| d.child(icon(Icon::Message, t.text_placeholder).size_3()))
-                            .child(model_label)
-                            .child(icon(Icon::ChevronDown, t.text_placeholder).size_3())
-                            .tooltip(Tooltip::text(chip_tip))
-                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                                this.open_menu(Menu::Model, ev.position(), cx)
-                            })),
+                            .child(
+                                icon_button("codex-attach", Icon::Paperclip, cx)
+                                    .tooltip(Tooltip::with_meta("Attach images or files", "or paste / drop them"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
+                            )
+                            .child(
+                                ghost_button("codex-model", cx)
+                                    .text_color(t.text_muted)
+                                    .gap_1()
+                                    .when(own_model, |d| d.child(icon(Icon::Message, t.accent).size_3()))
+                                    .child(model_label)
+                                    .child(icon(Icon::ChevronDown, t.text_placeholder).size_3())
+                                    .tooltip(Tooltip::text(chip_tip))
+                                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                        this.open_menu(Menu::Model, ev.position(), cx)
+                                    })),
+                            )
+                            .child(
+                                ghost_button("codex-effort", cx)
+                                    .text_color(t.text_muted)
+                                    .gap_1()
+                                    .child(effort_label)
+                                    .child(icon(Icon::ChevronDown, t.text_placeholder).size_3())
+                                    .tooltip(Tooltip::text("How hard Codex thinks in this project"))
+                                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                        this.open_menu(Menu::Effort, ev.position(), cx)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("codex-fast")
+                                    .flex()
+                                    .flex_none()
+                                    .items_center()
+                                    .gap_1()
+                                    .h(px(22.))
+                                    .px_1p5()
+                                    .rounded_md()
+                                    .border_1()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .when(fast, |d| {
+                                        d.bg(t.accent.opacity(0.14))
+                                            .border_color(t.accent.opacity(0.45))
+                                            .text_color(t.accent)
+                                            .font_weight(FontWeight::MEDIUM)
+                                    })
+                                    .when(!fast, |d| {
+                                        let hover = t.hover;
+                                        d.border_color(gpui::transparent_black())
+                                            .text_color(t.text_muted)
+                                            .hover(move |s| s.bg(hover))
+                                    })
+                                    .child(
+                                        icon(Icon::Play, if fast { t.accent } else { t.text_placeholder })
+                                            .size(px(10.)),
+                                    )
+                                    .child("Fast")
+                                    .tooltip(Tooltip::text(if fast {
+                                        "Fast mode is ON (serviceTier: fast) · Click to switch to standard"
+                                    } else {
+                                        "Enable Fast mode (serviceTier: fast) for lower-latency turns"
+                                    }))
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_fast(cx))),
+                            )
+                            .child(
+                                ghost_button("codex-mode", cx)
+                                    .text_color(mode_color)
+                                    .gap_1()
+                                    .child(icon(Icon::Shield, mode_color).size_3())
+                                    .child(mode.label())
+                                    .child(icon(Icon::ChevronDown, t.text_placeholder).size_3())
+                                    .tooltip(Tooltip::for_action(mode.help(), CycleMode, "next mode"))
+                                    .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
+                                        this.open_menu(Menu::Mode, ev.position(), cx)
+                                    })),
+                            ),
                     )
-                    .child(
-                        ghost_button("codex-effort", cx)
-                            .text_color(t.text_muted)
-                            .gap_1()
-                            .child(effort_label)
-                            .child(icon(Icon::ChevronDown, t.text_placeholder).size_3())
-                            .tooltip(Tooltip::text("How hard Codex thinks in this project"))
-                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                                this.open_menu(Menu::Effort, ev.position(), cx)
-                            })),
-                    )
-                    .child(
-                        ghost_button("codex-mode", cx)
-                            .text_color(match mode {
-                                Mode::Plan => t.info,
-                                Mode::Bypass => t.error,
-                                _ => t.text_muted,
-                            })
-                            .child(mode.label())
-                            .child(icon(Icon::ChevronDown, t.text_placeholder).size_3())
-                            .tooltip(Tooltip::for_action(mode.help(), CycleMode, "next mode"))
-                            .on_click(cx.listener(|this, ev: &ClickEvent, _, cx| {
-                                this.open_menu(Menu::Mode, ev.position(), cx)
-                            })),
-                    )
-                    .child(div().flex_1())
+                    .when(prediction.is_some(), |d| {
+                        d.child(div().flex_none().pr_1().text_xs().text_color(t.accent).child("Tab to accept"))
+                    })
                     .when(self.editing_outside, |d| {
                         d.child(
                             div()
