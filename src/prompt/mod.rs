@@ -128,7 +128,10 @@ impl PromptView {
         let form = Form::parse(&req.input);
         let other = (0..form.questions.len())
             .map(|q| {
-                let input = cx.new(|cx| TextInput::new(cx).placeholder("Type your answer"));
+                let input = cx.new(|cx| {
+                    let field = TextInput::new(cx).placeholder("Type your answer");
+                    if form.questions[q].secret { field.masked() } else { field }
+                });
                 cx.subscribe_in(&input, window, move |this, input, ev, window, cx| match ev {
                     InputEvent::Changed => {
                         let text = input.read(cx).text().to_string();

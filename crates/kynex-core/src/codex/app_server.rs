@@ -901,10 +901,9 @@ pub fn approval_response(pending: &PendingRequest, answer: &Answer) -> Value {
             let mut answers = serde_json::Map::new();
             if let Answer::Questions(chosen) = answer {
                 for (q_text, q_id) in question_ids {
-                    if let Some(val) = chosen.get(q_text).and_then(Value::as_str) {
-                        let list: Vec<Value> =
-                            val.split(", ").map(str::trim).filter(|s| !s.is_empty()).map(|s| json!(s)).collect();
-                        answers.insert(q_id.clone(), json!({ "answers": list }));
+                    if let Some(val) = chosen.get(q_text).and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                        // Codex questions are single-select. Commas belong to the answer.
+                        answers.insert(q_id.clone(), json!({ "answers": [val] }));
                     }
                 }
             }
@@ -918,30 +917,39 @@ pub fn approval_response(pending: &PendingRequest, answer: &Answer) -> Value {
     }
 }
 
-/// Converts Codex's `item/tool/requestUserInput` params into Kynex's `AskUserQuestion` input
-/// so `src/prompt/questions.rs` renders the tabbed multi-question UI natively.
+/// Convert question requests and async agent messages into the shared question form.
+/// Only requests have question IDs that need to be echoed in the response.
 pub fn build_ask_user_input(params: &Value) -> (Value, Vec<(String, String)>) {
+    let message = params["type"] == "agentMessage";
     let mut questions = Vec::new();
     let mut question_ids = Vec::new();
     for q in params["questions"].as_array().into_iter().flatten() {
-        let Some(id) = q["id"].as_str() else { continue };
-        let text = q["question"].as_str().unwrap_or("").to_string();
-        let header = q["header"].as_str().unwrap_or("Question");
+        let field = if message { "title" } else { "question" };
+        let Some(title) = q[field].as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
+        // The shared form keys answers by question text. Keep repeated titles distinct.
+        let mut text = title.to_string();
+        let mut n = 1;
+        while questions.iter().any(|v: &Value| v["question"] == text) {
+            n += 1;
+            text = format!("{title} ({n})");
+        }
+        if !message {
+            let Some(id) = q["id"].as_str() else { continue };
+            question_ids.push((text.clone(), id.to_string()));
+        }
         let options: Vec<Value> = q["options"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|o| {
-                json!({
-                    "label": o["label"].as_str().unwrap_or(""),
-                    "description": o["description"].as_str().unwrap_or(""),
-                })
+            .filter_map(|o| {
+                let label = o.as_str().or_else(|| o["label"].as_str()).filter(|s| !s.trim().is_empty())?;
+                Some(json!({ "label": label, "description": o["description"].as_str().unwrap_or("") }))
             })
             .collect();
-        question_ids.push((text.clone(), id.to_string()));
         questions.push(json!({
             "question": text,
-            "header": header,
+            "header": q["header"].as_str().unwrap_or(""),
+            "isSecret": q["isSecret"] == true && !message,
             "multiSelect": false,
             "options": options,
         }));

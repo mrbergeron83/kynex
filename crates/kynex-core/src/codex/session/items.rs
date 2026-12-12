@@ -202,12 +202,16 @@ impl CodexSession {
         let timing = Timing::default();
         match item["type"].as_str().unwrap_or("") {
             "agentMessage" | "plan" => {
+                if live && item["type"] == "agentMessage" {
+                    self.receive_questions(&id, item);
+                }
                 let text = item["text"].as_str().unwrap_or("");
                 if let Some(ix) = existing_ix
                     && let Some(Item::Assistant(cur)) = self.items.get_mut(ix)
                 {
-                    if cur.is_empty() || (!text.is_empty() && item["type"] == "plan") {
+                    if !text.is_empty() && cur != text {
                         *cur = text.to_string();
+                        self.revision += 1;
                     }
                 } else if !text.is_empty() {
                     self.items.push(Item::Assistant(text.to_string()));

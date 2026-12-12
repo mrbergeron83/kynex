@@ -116,6 +116,7 @@ impl PromptView {
         let other_body = if typing {
             div().flex_1().text_sm().text_color(t.text).child(self.other[q].clone())
         } else if !typed.is_empty() {
+            let typed = if question.secret { "••••".to_string() } else { typed };
             div().flex_1().min_w_0().truncate().text_sm().text_color(t.success).child(typed)
         } else {
             div().text_sm().text_color(t.text_muted).child("Type something.")
@@ -149,6 +150,7 @@ impl PromptView {
                 .flex_col()
                 .child(div().text_xs().text_color(t.text_muted).child(question.question.clone()))
                 .child(match answer {
+                    Some(_) if question.secret => div().text_sm().text_color(t.text).child("→ ••••"),
                     Some(a) => div().text_sm().text_color(t.text).child(format!("→ {a}")),
                     None => div().text_sm().text_color(t.warning).child("→ not answered yet"),
                 })
