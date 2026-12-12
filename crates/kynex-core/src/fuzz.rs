@@ -18,18 +18,24 @@ pub fn grok_history(text: &str) {
 
 /// Native CLI hook JSON payloads fed to `knx hook <provider> [event]`.
 pub fn hook_payload(text: &str) {
-    for provider in ["claude", "claude-openrouter", "agy", "agy-openrouter", "other"] {
+    for provider in ["claude", "claude-openrouter", "agy", "agy-openrouter", "codex", "other"] {
         let _ = hooks::parse_payload(provider, None, text);
         let _ = hooks::parse_payload(provider, Some("Stop"), text);
+        let _ = hooks::parse_payload(provider, Some("agent-turn-complete"), text);
     }
 }
 
-/// Claude Code session log metadata lines (first message, timestamps).
+/// Claude Code and Codex session log metadata lines (first message, timestamps, rollout meta/index).
 pub fn session_summary(text: &str) {
     for line in text.lines() {
         let _ = sessions::first_user_message(line.as_bytes());
         let _ = sessions::parse_iso_time(line);
+        let _ = crate::codex::log::parse_meta_line(line);
+        let _ = crate::codex::log::parse_index_line(line);
     }
+    let _ = crate::codex::has_top_level_notify(text);
+    let _ = crate::codex::setup::version_in(text);
+    let _ = crate::codex::setup::parse_latest_version(text.as_bytes());
 }
 
 /// `git status --porcelain=v2 -z`.

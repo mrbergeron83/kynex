@@ -28,6 +28,8 @@ pub enum Request {
         subagent: bool,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         background: bool,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        notify_only: bool,
     },
     ProjectList,
     ProjectCreate {
@@ -281,6 +283,7 @@ pub(crate) mod tests {
                 detail: Some("Using Bash".into()),
                 subagent: false,
                 background: false,
+                notify_only: false,
             },
             Request::ProjectList,
             Request::ProjectCreate { path: "/a".into() },

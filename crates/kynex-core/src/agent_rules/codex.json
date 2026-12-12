@@ -3,7 +3,18 @@
   "name": "Codex",
   "argv": ["codex"],
   "working": ["esc to interrupt"],
-  "blocked": ["Allow command?", "Would you like to run", "Would you like to make", "Approve this"],
+  "blocked": [
+    "Allow command?",
+    "Would you like to run",
+    "Would you like to make",
+    "Would you like to send input to terminal",
+    "Would you like to grant these permissions?",
+    "Do you want to approve network access",
+    "to submit answer",
+    "to submit all",
+    "Approve this",
+    "Press enter to confirm"
+  ],
   "resume_after": "codex resume ",
   "resume_argv": ["codex", "resume", "{id}"]
 }

@@ -1,5 +1,5 @@
 //! Inline keyboard-first provider picker shown inside a pending `agent_cli` pane,
-//! plus one-click CLI installation (`claude`, `agy`, `grok`).
+//! plus one-click CLI installation (`claude`, `agy`, `grok`, `codex`).
 
 use std::path::Path;
 
@@ -44,7 +44,7 @@ impl KynexApp {
         &self.provider_catalog
     }
 
-    /// Installs a missing CLI (`claude`, `agy`, `grok`) right from the inline provider picker.
+    /// Installs a missing CLI (`claude`, `agy`, `grok`, `codex`) right from the inline provider picker.
     fn install_provider_cli(&mut self, provider_id: String, cx: &mut Context<Self>) {
         if self.agent_installing.is_some() {
             return;
@@ -66,6 +66,11 @@ impl KynexApp {
                         agent_cli::GROK => {
                             let r = kynex_core::grok::setup::install();
                             kynex_core::grok::recheck();
+                            r
+                        }
+                        agent_cli::CODEX => {
+                            let r = kynex_core::codex::setup::install();
+                            kynex_core::codex::recheck();
                             r
                         }
                         other => Err(format!("Automatic install is not available for {other}.")),
@@ -226,7 +231,9 @@ impl KynexApp {
 
         let extra: Option<AnyElement> = chosen.as_ref().and_then(|entry| {
             let base = agent_cli::rule_id(&entry.id);
-            if !entry.installed && matches!(base, agent_cli::CLAUDE | agent_cli::AGY | agent_cli::GROK) {
+            if !entry.installed
+                && matches!(base, agent_cli::CLAUDE | agent_cli::AGY | agent_cli::GROK | agent_cli::CODEX)
+            {
                 let busy = installing.as_deref() == Some(base);
                 let id = entry.id.clone();
                 return Some(

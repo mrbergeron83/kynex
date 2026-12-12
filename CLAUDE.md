@@ -1,8 +1,9 @@
 # Kynex
 
 A native desktop workspace for interactive AI agent CLIs, written in Rust on gpui (Zed's UI
-framework, from crates.io as `gpui-pre`). Every provider (`claude`, `agy`, `grok`, plus
-`agent_rules` CLIs like `codex`, `copilot`, `cursor`, `opencode`) runs its native interactive
+framework, from crates.io as `gpui-pre`). Claude Code (`claude`, `claude-openrouter`) runs in
+Kynex's native `ClaudePane`; every other first-class provider (`agy`, `agy-openrouter`, `grok`,
+`codex`, plus `agent_rules` CLIs like `copilot`, `cursor`, `opencode`) runs its native interactive
 CLI directly inside a GPU terminal (`agent_cli`) pane, preserving native TUIs, permissions,
 and auto-updates. OpenRouter overrides are supported for Claude Code (`claude-openrouter`)
 and Antigravity (`agy-openrouter`).
@@ -75,12 +76,13 @@ A cargo workspace with two crates:
 
 - **`crates/kynex-core`** — everything that isn't drawing. No gpui; plain Rust, unit-tested.
   - `agent_cli.rs` — provider catalog (`claude`, `claude-openrouter`, `agy`, `agy-openrouter`,
-    `grok`, and `agent_rules` CLIs) and `build_spec` constructing `ShellSpec` with clean env,
-    native CLI hooks, and OpenRouter overrides for Claude and Antigravity
-  - `hooks.rs` — native CLI hook config generator (`claude --settings`, `agy`) and JSON
-    payload parser invoked by `knx hook <provider> [event]`
+    `grok`, `codex`, and `agent_rules` CLIs) and `build_spec` constructing `ShellSpec` with clean env,
+    native CLI hooks / Codex `notify` overrides, and OpenRouter overrides for Claude and Antigravity
+  - `hooks.rs` — native CLI hook config generator (`agy`) and JSON payload parser invoked by
+    `knx hook <provider> [event] [payload]` (including Codex `notify` and `hooks.json` events)
   - `sessions.rs` — reading past sessions from each CLI's native on-disk storage (`~/.claude/projects`,
-    `~/.grok/sessions`, `~/.gemini/antigravity-cli`, and `sessions.json`)
+    `~/.grok/sessions`, `~/.codex/sessions` + `session_index.jsonl`, `~/.gemini/antigravity-cli`,
+    and `sessions.json`)
   - `agent_panes.rs` — built-in + user agent screen rules (`agent_rules/*.json`, user overrides in
     `<data dir>/agents/`) and hybrid hook + screen-pattern `Tracker`
   - `tiling.rs` & `layout.rs` — Hyprland-style tiling of `agent_cli`, Sessions (`Tree`), Agents,
@@ -88,7 +90,7 @@ A cargo workspace with two crates:
   - `running.rs` — Agents pane model across all open projects and workspaces
   - `attention.rs` — minimal background OS notifications (`Alert`) and "next pane that needs you"
   - `control/` — local control socket (`knx project | workspace | pane | session | events | hook`)
-  - `cli.rs`, `grok/`, `antigravity/`, `openrouter/`, `secrets.rs` — CLI discovery/install/updates
+  - `cli.rs`, `grok/`, `antigravity/`, `codex/`, `openrouter/`, `secrets.rs` — CLI discovery/install/updates
     and OS keychain OpenRouter integration
   - `project.rs`, `groups.rs`, `workspace.rs`, `removed.rs`, `storage.rs` — per-project data
     folders (`<data dir>/projects/<name>-<hash>/`), session groups/pins/archive, git worktrees,
