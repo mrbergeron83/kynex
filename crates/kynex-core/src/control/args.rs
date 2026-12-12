@@ -16,10 +16,13 @@ pub fn wants_schema(args: &[String]) -> bool {
     matches!(args, [a, b] if a == "api" && b == "schema")
 }
 
-pub fn wants_hook(args: &[String]) -> Option<(&str, Option<&str>)> {
+pub fn wants_hook(args: &[String]) -> Option<(&str, Option<&str>, Option<&str>)> {
     match args {
-        [h, provider] if h == "hook" => Some((provider.as_str(), None)),
-        [h, provider, event] if h == "hook" => Some((provider.as_str(), Some(event.as_str()))),
+        [h, provider] if h == "hook" => Some((provider.as_str(), None, None)),
+        [h, provider, event] if h == "hook" => Some((provider.as_str(), Some(event.as_str()), None)),
+        [h, provider, event, payload] if h == "hook" => {
+            Some((provider.as_str(), Some(event.as_str()), Some(payload.as_str())))
+        }
         _ => None,
     }
 }
@@ -218,8 +221,12 @@ mod tests {
     #[test]
     fn subcommands_and_hooks_parse() {
         assert!(is_command(&words("hook claude Stop")));
-        assert_eq!(wants_hook(&words("hook claude Stop")), Some(("claude", Some("Stop"))));
-        assert_eq!(wants_hook(&words("hook agy")), Some(("agy", None)));
+        assert_eq!(wants_hook(&words("hook claude Stop")), Some(("claude", Some("Stop"), None)));
+        assert_eq!(wants_hook(&words("hook agy")), Some(("agy", None, None)));
+        assert_eq!(
+            wants_hook(&words(r#"hook codex agent-turn-complete {"thread-id":"t1"}"#)),
+            Some(("codex", Some("agent-turn-complete"), Some(r#"{"thread-id":"t1"}"#)))
+        );
         assert_eq!(
             parse(&words("session new --provider claude-openrouter --model qwen/qwen3-coder --pane down")),
             Ok(Request::SessionNew {

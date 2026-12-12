@@ -13,6 +13,7 @@ mod appearance;
 mod attention;
 mod chat_settings;
 mod claude_chat;
+mod codex_setup;
 mod control;
 mod control_pane_layout;
 mod control_panes;

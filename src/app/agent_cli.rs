@@ -581,6 +581,7 @@ impl KynexApp {
                 | agent_cli::AGY
                 | agent_cli::AGY_OPENROUTER
                 | agent_cli::GROK
+                | agent_cli::CODEX
         );
         if !primary && self.agent_rules.is_empty() {
             return;
@@ -780,11 +781,14 @@ impl KynexApp {
 
             let Some(screen) = view.read(cx).screen_text() else { continue };
             let base = agent_cli::rule_id(&provider_id);
-            let rule = self.agent_rules.iter().find(|r| r.id == base || r.id == provider_id).cloned();
+            let scanned = self.agent_rules.iter().find(|r| r.id == base || r.id == provider_id).map(|rule| {
+                (
+                    agent_panes::detect(rule, &screen),
+                    (!has_session).then(|| agent_panes::resume_id(rule, &screen)).flatten(),
+                )
+            });
 
-            if let Some(rule) = &rule {
-                let detected = agent_panes::detect(rule, &screen);
-                let resume = (!has_session).then(|| agent_panes::resume_id(rule, &screen)).flatten();
+            if let Some((detected, resume)) = scanned {
                 let (was, now, meta_snapshot, pending_name) = {
                     let Some(inst) = self.agent_instances.get_mut(&agent_id) else { continue };
                     let was = inst.tracker.state();

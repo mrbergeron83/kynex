@@ -1,5 +1,5 @@
 //! Background CLI discovery and update monitoring for Claude Code, Grok Build,
-//! and Antigravity CLI (`agy`).
+//! Antigravity CLI (`agy`), and Codex CLI (`codex`).
 //!
 //! No blocking setup screen: Kynex always opens straight into workspaces, and each
 //! `agent_cli` pane's inline provider picker lets you launch or install any CLI.
@@ -9,6 +9,7 @@ use std::time::{Duration, SystemTime};
 use gpui::{AppContext, Context};
 use kynex_core::antigravity::setup as agy_setup;
 use kynex_core::cli::{self, UpdateState};
+use kynex_core::codex::setup as codex_setup;
 use kynex_core::grok::setup as grok_setup;
 
 use super::KynexApp;
@@ -21,16 +22,18 @@ pub(super) enum ManagedCli {
     Claude,
     Grok,
     Antigravity,
+    Codex,
 }
 
 impl ManagedCli {
-    pub const ALL: [Self; 3] = [Self::Claude, Self::Grok, Self::Antigravity];
+    pub const ALL: [Self; 4] = [Self::Claude, Self::Grok, Self::Antigravity, Self::Codex];
 
     pub const fn id(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Grok => "grok",
             Self::Antigravity => "agy",
+            Self::Codex => "codex",
         }
     }
 
@@ -39,6 +42,7 @@ impl ManagedCli {
             Self::Claude => "Claude Code",
             Self::Grok => "Grok Build",
             Self::Antigravity => "Antigravity CLI",
+            Self::Codex => "Codex CLI",
         }
     }
 
@@ -47,6 +51,7 @@ impl ManagedCli {
             Self::Claude => "claude update",
             Self::Grok => "grok update",
             Self::Antigravity => "agy update",
+            Self::Codex => "codex update",
         }
     }
 
@@ -55,6 +60,7 @@ impl ManagedCli {
             Self::Claude => cli::program().is_file(),
             Self::Grok => kynex_core::grok::installed(),
             Self::Antigravity => kynex_core::antigravity::installed(),
+            Self::Codex => kynex_core::codex::installed(),
         }
     }
 
@@ -63,6 +69,7 @@ impl ManagedCli {
             Self::Claude => cli::installed_version(),
             Self::Grok => grok_setup::installed_version(),
             Self::Antigravity => agy_setup::installed_version(),
+            Self::Codex => codex_setup::installed_version(),
         }
     }
 
@@ -71,6 +78,7 @@ impl ManagedCli {
             Self::Claude => cli::check(),
             Self::Grok => grok_setup::check(),
             Self::Antigravity => agy_setup::check(),
+            Self::Codex => codex_setup::check(),
         }
     }
 
@@ -79,6 +87,7 @@ impl ManagedCli {
             Self::Claude => cli::update(),
             Self::Grok => grok_setup::update(),
             Self::Antigravity => agy_setup::update(),
+            Self::Codex => codex_setup::update(),
         }
     }
 }
@@ -105,12 +114,13 @@ impl Default for CliTracker {
     }
 }
 
-/// Update tracking for Claude Code, Grok Build, and Antigravity CLI.
+/// Update tracking for Claude Code, Grok Build, Antigravity CLI, and Codex CLI.
 #[derive(Default)]
 pub(super) struct CliUpdates {
     pub claude: CliTracker,
     pub grok: CliTracker,
     pub agy: CliTracker,
+    pub codex: CliTracker,
 }
 
 impl CliUpdates {
@@ -119,6 +129,7 @@ impl CliUpdates {
             ManagedCli::Claude => &self.claude,
             ManagedCli::Grok => &self.grok,
             ManagedCli::Antigravity => &self.agy,
+            ManagedCli::Codex => &self.codex,
         }
     }
 
@@ -127,6 +138,7 @@ impl CliUpdates {
             ManagedCli::Claude => &mut self.claude,
             ManagedCli::Grok => &mut self.grok,
             ManagedCli::Antigravity => &mut self.agy,
+            ManagedCli::Codex => &mut self.codex,
         }
     }
 
@@ -144,6 +156,7 @@ impl KynexApp {
                 .background_spawn(async {
                     kynex_core::grok::installed();
                     kynex_core::antigravity::installed();
+                    kynex_core::codex::installed();
                     kynex_core::terminal::elevated();
                     ManagedCli::ALL.map(|c| {
                         let installed = c.is_installed();
@@ -287,6 +300,7 @@ impl KynexApp {
                 match cli {
                     ManagedCli::Grok => this.load_grok_status(cx),
                     ManagedCli::Antigravity => this.load_antigravity_status(cx),
+                    ManagedCli::Codex => this.load_codex_status(cx),
                     ManagedCli::Claude => {}
                 }
                 this.refresh_provider_catalog(cx);

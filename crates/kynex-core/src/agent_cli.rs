@@ -22,6 +22,7 @@ pub const CLAUDE_OPENROUTER: &str = "claude-openrouter";
 pub const AGY: &str = "agy";
 pub const AGY_OPENROUTER: &str = "agy-openrouter";
 pub const GROK: &str = "grok";
+pub const CODEX: &str = "codex";
 
 /// One selectable provider shown in the New Session provider picker.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +59,7 @@ pub fn normalize_provider_id(raw: &str) -> String {
         "antigravity" | "agy-openrouter" => AGY_OPENROUTER.into(),
         "agy" => AGY.into(),
         "grok" => GROK.into(),
+        "codex" => CODEX.into(),
         other => other.to_string(),
     }
 }
@@ -80,6 +82,7 @@ pub fn label(provider: &str, rules: &[AgentRule]) -> String {
         AGY => "Antigravity".into(),
         AGY_OPENROUTER => "Antigravity (OpenRouter)".into(),
         GROK => "Grok Build".into(),
+        CODEX => "Codex".into(),
         other => rules.iter().find(|r| r.id == other).map_or_else(|| other.to_string(), |r| r.name.clone()),
     }
 }
@@ -92,6 +95,7 @@ pub fn badge(provider: &str, rules: &[AgentRule]) -> String {
         AGY => "Agy".into(),
         AGY_OPENROUTER => "Agy · OR".into(),
         GROK => "Grok".into(),
+        CODEX => "Codex".into(),
         other => rules.iter().find(|r| r.id == other).map_or_else(|| other.to_string(), |r| r.name.clone()),
     }
 }
@@ -112,6 +116,7 @@ pub fn catalog(rules: &[AgentRule], has_openrouter_key: bool) -> Vec<ProviderEnt
     let claude_ok = crate::cli::program().is_file();
     let agy_ok = crate::antigravity::installed();
     let grok_ok = crate::grok::installed();
+    let codex_ok = crate::codex::installed();
 
     let mut out = vec![
         ProviderEntry {
@@ -167,10 +172,19 @@ pub fn catalog(rules: &[AgentRule], has_openrouter_key: bool) -> Vec<ProviderEnt
             installed: grok_ok,
             builtin: true,
         },
+        ProviderEntry {
+            id: CODEX.into(),
+            label: "Codex".into(),
+            short_badge: "Codex".into(),
+            description: "Pure `codex` CLI with your ChatGPT / OpenAI login".into(),
+            uses_openrouter: false,
+            installed: codex_ok,
+            builtin: true,
+        },
     ];
 
     for r in rules {
-        if matches!(r.id.as_str(), CLAUDE | GROK | AGY) {
+        if matches!(r.id.as_str(), CLAUDE | GROK | AGY | CODEX) {
             continue;
         }
         let installed = r.argv.first().is_some_and(|p| user_commands::find_program(p, Path::new(".")).is_ok());
@@ -245,6 +259,25 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
             }
             (program, args)
         }
+        CODEX => {
+            let program = resolve_codex()?;
+            let mut args = Vec::new();
+            if !crate::codex::user_has_notify_config()
+                && let Ok(exe) = std::env::current_exe()
+            {
+                args.push("-c".into());
+                args.push(crate::codex::notify_config_override(&exe));
+            }
+            if let Some(model) = req.model.map(str::trim).filter(|m| !m.is_empty()) {
+                args.push("-m".into());
+                args.push(model.to_string());
+            }
+            if let Some(id) = req.resume_id.filter(|s| !s.trim().is_empty()) {
+                args.push("resume".into());
+                args.push(id.to_string());
+            }
+            (program, args)
+        }
         other => {
             let rule = req
                 .rules
@@ -285,6 +318,16 @@ fn resolve_grok() -> Result<PathBuf, String> {
     } else {
         user_commands::find_program("grok", Path::new("."))
             .map_err(|_| "Grok Build (`grok`) isn't installed. Install it from Settings → Providers.".into())
+    }
+}
+
+fn resolve_codex() -> Result<PathBuf, String> {
+    let p = crate::codex::program();
+    if p.is_file() {
+        Ok(p)
+    } else {
+        user_commands::find_program("codex", Path::new("."))
+            .map_err(|_| "Codex CLI (`codex`) isn't installed. Install it from Settings → Providers.".into())
     }
 }
 

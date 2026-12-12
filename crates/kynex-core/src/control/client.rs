@@ -120,13 +120,20 @@ fn send(
     if got { Ok(()) } else { Err("Kynex closed the connection without answering".into()) }
 }
 
-/// Fast, fire-and-forget handler for `knx hook <provider> [event]`: reads JSON from stdin,
+/// Fast, fire-and-forget handler for `knx hook <provider> [event] [payload]`: reads JSON from
+/// `payload_arg` (for CLIs like Codex `notify` that pass JSON as an argument) or stdin,
 /// posts `Request::Hook` to the running Kynex with a 250ms budget, prints any required JSON
 /// stdout response (e.g. `{}` for `agy`), and ALWAYS returns exit code 0 so hooks never break CLIs.
-fn run_hook(provider: &str, event: Option<&str>) -> i32 {
+fn run_hook(provider: &str, event: Option<&str>, payload_arg: Option<&str>) -> i32 {
     let mut buf = String::new();
-    let _ = std::io::stdin().take(256 * 1024).read_to_string(&mut buf);
-    let report = crate::hooks::parse_payload(provider, event, &buf);
+    let raw = match payload_arg {
+        Some(p) => p,
+        None => {
+            let _ = std::io::stdin().take(256 * 1024).read_to_string(&mut buf);
+            &buf
+        }
+    };
+    let report = crate::hooks::parse_payload(provider, event, raw);
     if let Some(pane) = agent::hook_target() {
         let req = Request::Hook {
             pane,
@@ -136,6 +143,7 @@ fn run_hook(provider: &str, event: Option<&str>) -> i32 {
             detail: report.detail,
             subagent: report.subagent,
             background: report.background,
+            notify_only: report.notify_only,
         };
         let _ = call(&req, |_| {});
     }
@@ -146,8 +154,8 @@ fn run_hook(provider: &str, event: Option<&str>) -> i32 {
 }
 
 pub fn run(args: &[String]) -> i32 {
-    if let Some((provider, event)) = super::args::wants_hook(args) {
-        return run_hook(provider, event);
+    if let Some((provider, event, payload)) = super::args::wants_hook(args) {
+        return run_hook(provider, event, payload);
     }
     if super::args::wants_schema(args) {
         println!("{}", serde_json::to_string_pretty(&super::schema::schema()).unwrap_or_default());

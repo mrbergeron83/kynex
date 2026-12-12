@@ -10,6 +10,7 @@ pub mod awake;
 pub mod binding;
 pub mod claude;
 pub mod cli;
+pub mod codex;
 pub mod control;
 pub mod dates;
 pub mod env_path;

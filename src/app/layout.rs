@@ -49,7 +49,7 @@ impl KynexApp {
                     .text_center()
                     .text_sm()
                     .text_color(t.text_muted)
-                    .child("Kynex runs Claude Code, Antigravity, Grok, and other agent CLIs side by side in GPU-accelerated terminal panes."),
+                    .child("Kynex runs Claude Code, Antigravity, Grok, Codex, and other agent CLIs side by side in GPU-accelerated terminal panes."),
             )
             .child(
                 primary_button("welcome-open-project", "Open project…", cx)

@@ -141,10 +141,25 @@ pub fn rules(dir: &Path) -> (Vec<AgentRule>, Vec<String>) {
     (all, errors)
 }
 
+/// Zero-allocation ASCII case-insensitive substring match; falls back to Unicode lowercase
+/// only when `needle` contains non-ASCII characters.
+fn contains_ci(haystack: &str, needle: &str, lowered: &mut Option<String>) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if needle.is_ascii() {
+        let nb = needle.as_bytes();
+        let hb = haystack.as_bytes();
+        return hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    let text = lowered.get_or_insert_with(|| haystack.to_lowercase());
+    text.contains(&needle.to_lowercase())
+}
+
 /// What `screen` (a terminal's text) says the agent is doing.
 pub fn detect(rule: &AgentRule, screen: &str) -> Seen {
-    let text = screen.to_lowercase();
-    let any = |ps: &[String]| ps.iter().any(|p| text.contains(&p.to_lowercase()));
+    let mut lowered = None;
+    let mut any = |ps: &[String]| ps.iter().any(|p| contains_ci(screen, p, &mut lowered));
     if any(&rule.blocked) {
         Seen::Blocked
     } else if any(&rule.working) {
@@ -282,7 +297,9 @@ impl Tracker {
     /// from the pane's primary top-level session so subagents never overwrite session history
     /// while still keeping the agent marked as working in the Agents pane.
     pub fn on_hook_for(&mut self, provider: &str, report: &HookReport, looking: bool) -> HookOutcome {
-        self.hooked = true;
+        if !report.notify_only {
+            self.hooked = true;
+        }
         self.quiet = 0;
 
         let separate_subagent_sessions = matches!(crate::agent_cli::rule_id(provider), crate::agent_cli::AGY);
@@ -842,6 +859,27 @@ mod tests {
             assert_eq!(detect(rule, "Press esc to cancel"), Seen::Working, "{id} should detect working");
             assert_eq!(detect(rule, "Allow once  Always allow"), Seen::Blocked, "{id} should detect blocked");
         }
+    }
+
+    #[test]
+    fn codex_notify_only_reports_done_and_session_id_without_disabling_screen_tracking() {
+        let mut t = Tracker::default();
+        assert_eq!(t.update(Seen::Working, false), AgentState::Working);
+
+        let notify = crate::hooks::parse_payload(
+            "codex",
+            Some("agent-turn-complete"),
+            r#"{"type":"agent-turn-complete","thread-id":"01a1e227-2fb7-7a81-9d04-f5ca49fa8921"}"#,
+        );
+        let out = t.on_hook_for("codex", &notify, false);
+        assert_eq!(
+            out,
+            HookOutcome { state: AgentState::Done, session_id: Some("01a1e227-2fb7-7a81-9d04-f5ca49fa8921".into()) }
+        );
+        assert!(!t.is_hooked());
+        assert_eq!(t.update(Seen::Quiet, false), AgentState::Done);
+        assert_eq!(t.update(Seen::Quiet, true), AgentState::Idle);
+        assert_eq!(t.update(Seen::Working, false), AgentState::Working);
     }
 
     #[test]

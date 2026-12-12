@@ -211,12 +211,16 @@ fn commands() -> Vec<(Cmd, String, &'static str)> {
         (Cmd::ZoomOut, "Zoom out", "smaller scale"),
         (Cmd::ZoomReset, "Reset zoom", "100% scale"),
         (Cmd::Settings(0), "Settings", "preferences general cli shell notifications"),
-        (Cmd::Settings(PROVIDERS_SECTION), "Settings: Providers", "claude openrouter grok antigravity key models"),
+        (
+            Cmd::Settings(PROVIDERS_SECTION),
+            "Settings: Providers",
+            "claude openrouter grok antigravity codex key models",
+        ),
         (Cmd::Settings(APPEARANCE_SECTION), "Settings: Appearance", "theme font motion toasts footer"),
         (Cmd::Settings(KEYBOARD_SECTION), "Settings: Keyboard", "shortcuts keymap bindings"),
         (Cmd::Settings(STORAGE_SECTION), "Settings: Storage", "disk space size clean delete old sessions"),
         (Cmd::About, "About Kynex", "version"),
-        (Cmd::CheckForUpdates, "Check for updates", "kynex claude grok agy antigravity cli version"),
+        (Cmd::CheckForUpdates, "Check for updates", "kynex claude grok agy antigravity codex cli version"),
     ]
     .into_iter()
     .map(|(c, label, words)| (c, label.to_string(), words))

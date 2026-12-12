@@ -32,6 +32,9 @@ pub struct HookReport {
     /// True when a `Stop` hook ended a turn while background tasks (such as subagents) are still
     /// running (`fullyIdle: false`).
     pub background: bool,
+    /// True for completion-only notifications (e.g. Codex `notify = [...]`) that report turn end
+    /// and session IDs without replacing screen-pattern `Working` / `Blocked` detection.
+    pub notify_only: bool,
 }
 
 /// Parses the JSON payload a CLI wrote to stdin when running `knx hook <provider> [event]`.
@@ -41,6 +44,7 @@ pub fn parse_payload(provider: &str, event_hint: Option<&str>, stdin: &str) -> H
     match provider.trim().to_ascii_lowercase().as_str() {
         "claude" | "claude-openrouter" => parse_claude(event_hint, &v),
         "agy" | "agy-openrouter" => parse_agy(event_hint, &v),
+        "codex" => parse_codex(event_hint, &v),
         _ => parse_generic(event_hint, &v),
     }
 }
@@ -72,7 +76,58 @@ fn parse_claude(event_hint: Option<&str>, v: &Value) -> HookReport {
         "SessionEnd" => (Some(HookState::Idle), None),
         _ => (None, None),
     };
-    HookReport { state, session_id, detail, subagent: false, background: false }
+    HookReport { state, session_id, detail, subagent: false, background: false, notify_only: false }
+}
+
+fn parse_codex(event_hint: Option<&str>, v: &Value) -> HookReport {
+    let kind = v["type"].as_str().unwrap_or("");
+    let is_notify = kind.eq_ignore_ascii_case("agent-turn-complete")
+        || event_hint.is_some_and(|e| e.eq_ignore_ascii_case("agent-turn-complete"));
+    let session_id = clean_id(
+        v["thread-id"]
+            .as_str()
+            .or_else(|| v["thread_id"].as_str())
+            .or_else(|| v["session_id"].as_str())
+            .or_else(|| v["sessionId"].as_str()),
+    );
+    if is_notify {
+        return HookReport {
+            state: Some(HookState::Done),
+            session_id,
+            detail: Some("Finished".into()),
+            subagent: false,
+            background: false,
+            notify_only: true,
+        };
+    }
+    let event = v["hook_event_name"].as_str().or_else(|| v["hookEventName"].as_str()).or(event_hint).unwrap_or("");
+    let tool = clean_text(v["tool_name"].as_str().or_else(|| v["toolName"].as_str()));
+    let agent_id = clean_id(v["agent_id"].as_str());
+    let mut subagent = is_subagent_payload(v) || agent_id.is_some();
+    let (state, detail) = match event.to_ascii_lowercase().as_str() {
+        "sessionstart" => (Some(HookState::Idle), None),
+        "userpromptsubmit" => (Some(HookState::Working), Some("Thinking".into())),
+        "pretooluse" => (Some(HookState::Working), tool.map(|t| format!("Using {}", short_tool(&t)))),
+        "posttooluse" => (Some(HookState::Working), None),
+        "permissionrequest" => (
+            Some(HookState::NeedsYou),
+            Some(tool.map_or_else(|| "Needs permission".into(), |t| format!("Asks to use {}", short_tool(&t)))),
+        ),
+        "subagentstart" => {
+            subagent = true;
+            (Some(HookState::Idle), None)
+        }
+        "subagentstop" => {
+            subagent = true;
+            (Some(HookState::Done), Some("Finished".into()))
+        }
+        "stop" => (Some(HookState::Done), Some("Finished".into())),
+        "interrupt" => (Some(HookState::Done), Some("Stopped".into())),
+        "sessionend" => (Some(HookState::Idle), None),
+        _ => (None, None),
+    };
+    let effective_id = if subagent { agent_id.or(session_id) } else { session_id };
+    HookReport { state, session_id: effective_id, detail, subagent, background: false, notify_only: false }
 }
 
 fn parse_agy(event_hint: Option<&str>, v: &Value) -> HookReport {
@@ -102,7 +157,7 @@ fn parse_agy(event_hint: Option<&str>, v: &Value) -> HookReport {
         }
         _ => (None, None),
     };
-    HookReport { state, session_id, detail, subagent, background }
+    HookReport { state, session_id, detail, subagent, background, notify_only: false }
 }
 
 fn parse_generic(event_hint: Option<&str>, v: &Value) -> HookReport {
@@ -116,7 +171,7 @@ fn parse_generic(event_hint: Option<&str>, v: &Value) -> HookReport {
         _ => None,
     };
     let detail = clean_text(v["detail"].as_str().or_else(|| v["message"].as_str()));
-    HookReport { state, session_id, detail, subagent: is_subagent_payload(v), background: false }
+    HookReport { state, session_id, detail, subagent: is_subagent_payload(v), background: false, notify_only: false }
 }
 
 fn is_subagent_payload(v: &Value) -> bool {
@@ -268,6 +323,7 @@ mod tests {
                 detail: None,
                 subagent: false,
                 background: false,
+                notify_only: false,
             }
         );
 
@@ -360,6 +416,44 @@ mod tests {
 
         assert_eq!(stdout_response("agy"), Some("{}"));
         assert_eq!(stdout_response("claude"), None);
+    }
+
+    #[test]
+    fn parses_codex_notify_and_hook_payloads() {
+        let notify = parse_payload(
+            "codex",
+            Some("agent-turn-complete"),
+            r#"{"type":"agent-turn-complete","thread-id":"01a1e227-2fb7-7a81-9d04-f5ca49fa8921","cwd":"/work"}"#,
+        );
+        assert_eq!(notify.state, Some(HookState::Done));
+        assert_eq!(notify.session_id.as_deref(), Some("01a1e227-2fb7-7a81-9d04-f5ca49fa8921"));
+        assert!(notify.notify_only);
+
+        let perm = parse_payload(
+            "codex",
+            None,
+            r#"{"hook_event_name":"PermissionRequest","session_id":"t-1","tool_name":"shell"}"#,
+        );
+        assert_eq!(perm.state, Some(HookState::NeedsYou));
+        assert_eq!(perm.detail.as_deref(), Some("Asks to use shell"));
+        assert!(!perm.notify_only);
+
+        let sub = parse_payload(
+            "codex",
+            None,
+            r#"{"hook_event_name":"SubagentStart","session_id":"parent-1","agent_id":"sub-1","agent_type":"explorer"}"#,
+        );
+        assert!(sub.subagent);
+        assert_eq!(sub.session_id.as_deref(), Some("sub-1"));
+        assert_eq!(sub.state, Some(HookState::Idle));
+
+        let sub_tool = parse_payload(
+            "codex",
+            None,
+            r#"{"hook_event_name":"PreToolUse","session_id":"parent-1","agent_id":"sub-1","tool_name":"shell"}"#,
+        );
+        assert!(sub_tool.subagent);
+        assert_eq!(sub_tool.session_id.as_deref(), Some("sub-1"));
     }
 
     #[test]

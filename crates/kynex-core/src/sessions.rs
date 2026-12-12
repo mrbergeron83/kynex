@@ -3,8 +3,9 @@
 //!
 //! - **Claude Code**: `~/.claude/projects/<slug>/<id>.jsonl` (fast head/tail metadata scan).
 //! - **Grok Build**: `~/.grok/sessions/<percent-encoded-cwd>/<id>/summary.json`.
+//! - **Codex**: `~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl` + `session_index.jsonl`.
 //! - **Antigravity (`agy`)**: recorded sessions whose `~/.gemini/antigravity-cli/conversations/<id>.db` exists.
-//! - **Other CLIs** (`codex`, `copilot`, `cursor`, `opencode`, …): recorded sessions in `sessions.json`.
+//! - **Other CLIs** (`copilot`, `cursor`, `opencode`, …): recorded sessions in `sessions.json`.
 //!
 //! Everything here is plain file I/O with no CLI wrapper or transcript replay.
 
@@ -104,6 +105,14 @@ pub fn list_sessions(cwd: &Path) -> Vec<SessionInfo> {
             sessions.push(info);
         }
     }
+
+    // 3. Codex CLI sessions (`~/.codex/sessions/YYYY/MM/DD/rollout-*-<id>.jsonl` + `session_index.jsonl`)
+    for info in crate::codex::log::list(cwd) {
+        if seen.insert(info.id.clone()) {
+            sessions.push(info);
+        }
+    }
+
     for (id, provider) in &groups.providers {
         if seen.contains(id) {
             continue;
@@ -112,6 +121,12 @@ pub fn list_sessions(cwd: &Path) -> Vec<SessionInfo> {
         match norm.as_str() {
             agent_cli::GROK => {
                 if let Some(info) = crate::grok::log::info(cwd, id) {
+                    seen.insert(id.clone());
+                    sessions.push(info);
+                }
+            }
+            agent_cli::CODEX => {
+                if let Some(info) = crate::codex::log::info(id) {
                     seen.insert(id.clone());
                     sessions.push(info);
                 }
@@ -174,11 +189,20 @@ pub fn gone_sessions(cwd: &Path, groups: &SessionGroups) -> Option<Vec<String>> 
         }
     }
     let grok_readable = crate::grok::log::readable();
+    let has_codex = groups.providers.values().any(|p| agent_cli::normalize_provider_id(p) == agent_cli::CODEX);
+    let (codex_readable, codex_ids) = if has_codex {
+        let ok = crate::codex::log::readable();
+        let ids = if ok { crate::codex::log::existing_ids() } else { HashSet::new() };
+        (ok, ids)
+    } else {
+        (false, HashSet::new())
+    };
     let agy_readable = crate::antigravity::readable();
     let exists = |id: &str| {
         transcripts.contains(id)
             || match groups.provider_of(id).as_str() {
                 agent_cli::GROK => !grok_readable || crate::grok::log::session_dir(cwd, id).is_some(),
+                agent_cli::CODEX => !codex_readable || codex_ids.contains(id),
                 agent_cli::AGY | agent_cli::AGY_OPENROUTER => {
                     !agy_readable || crate::antigravity::conversation_file(id).is_some()
                 }
@@ -197,10 +221,15 @@ pub fn session_exists(cwd: &Path, id: &str, provider: Option<&str>) -> bool {
     }
     match provider.map(agent_cli::normalize_provider_id).as_deref() {
         Some(agent_cli::GROK) => crate::grok::log::session_dir(cwd, id).is_some(),
+        Some(agent_cli::CODEX) => crate::codex::log::session_file(id).is_some(),
         Some(agent_cli::AGY | agent_cli::AGY_OPENROUTER) => crate::antigravity::conversation_file(id).is_some(),
         Some(agent_cli::CLAUDE | agent_cli::CLAUDE_OPENROUTER) => false,
         Some(_) => true,
-        None => crate::grok::log::session_dir(cwd, id).is_some() || crate::antigravity::conversation_file(id).is_some(),
+        None => {
+            crate::grok::log::session_dir(cwd, id).is_some()
+                || crate::codex::log::session_file(id).is_some()
+                || crate::antigravity::conversation_file(id).is_some()
+        }
     }
 }
 
@@ -211,7 +240,7 @@ pub fn delete_session(cwd: &Path, id: &str) -> Result<(), String> {
         let _ = std::fs::remove_dir_all(path.with_extension(""));
         return Ok(());
     }
-    if crate::grok::log::delete(cwd, id)? || crate::antigravity::delete(id)? {
+    if crate::grok::log::delete(cwd, id)? || crate::codex::log::delete(id)? || crate::antigravity::delete(id)? {
         return Ok(());
     }
     Ok(())

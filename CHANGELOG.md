@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.47] - 2026-12-11
+
+### Added
+
+- First-class OpenAI Codex CLI (`codex`) support in interactive `agent_cli` terminal panes: built-in provider picker entry with one-click non-interactive install, `Settings → Providers` status / sign-in / sign-out / in-place updates (`codex update` with npm & GitHub Releases version monitoring), fast incrementally-cached native session discovery and deletion from `~/.codex/sessions` + `session_index.jsonl` (handling reverted rollouts, compressed `.jsonl.zst` files, and filtering out subagent/guardian rollouts), zero-trust turn-completion notifications via `-c notify=[...]` alongside zero-allocation screen-pattern and native `hooks.json` tracking (#586).
+
 ## [0.0.46] - 2026-12-10
 
 ### Added
@@ -1153,7 +1159,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.46...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.47...HEAD
+[0.0.47]: https://github.com/mrbergeron83/kynex/compare/v0.0.46...v0.0.47
 [0.0.46]: https://github.com/mrbergeron83/kynex/compare/v0.0.45...v0.0.46
 [0.0.45]: https://github.com/mrbergeron83/kynex/compare/v0.0.44...v0.0.45
 [0.0.44]: https://github.com/mrbergeron83/kynex/compare/v0.0.43...v0.0.44

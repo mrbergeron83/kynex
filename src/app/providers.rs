@@ -1,4 +1,4 @@
-//! Settings → Providers: native CLI status (Claude Code, Grok Build, Antigravity) and the
+//! Settings → Providers: native CLI status (Claude Code, Grok Build, Antigravity, Codex) and the
 //! OpenRouter override key (in the OS keychain), output cap, and My models used by
 //! Claude Code (OpenRouter) and Antigravity (OpenRouter).
 
@@ -35,6 +35,7 @@ pub struct ProvidersView {
     overrides: Option<String>,
     pub(super) grok: super::grok_setup::GrokView,
     pub(super) antigravity: super::antigravity_setup::AntigravityView,
+    pub(super) codex: super::codex_setup::CodexView,
 }
 
 #[derive(Clone)]
@@ -86,9 +87,11 @@ impl KynexApp {
         self.load_settings_overrides(cx);
         self.load_grok_status(cx);
         self.load_antigravity_status(cx);
+        self.load_codex_status(cx);
         ProvidersView {
             grok: Default::default(),
             antigravity: Default::default(),
+            codex: Default::default(),
             account: None,
             key: KeyState::Loading,
             replacing: false,
@@ -376,6 +379,7 @@ impl KynexApp {
             .child(self.render_my_models(p, t, cx))
             .child(self.render_grok(t, cx))
             .child(self.render_antigravity(t, cx))
+            .child(self.render_codex(t, cx))
     }
 
     fn render_anthropic(&self, p: &ProvidersView, t: &Palette, cx: &mut Context<Self>) -> gpui::Div {

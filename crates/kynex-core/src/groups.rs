@@ -292,7 +292,8 @@ impl SessionGroups {
                 crate::agent_cli::AGY => 2,
                 crate::agent_cli::AGY_OPENROUTER => 3,
                 crate::agent_cli::GROK => 4,
-                _ => 5,
+                crate::agent_cli::CODEX => 5,
+                _ => 6,
             };
             rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
         });
