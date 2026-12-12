@@ -5,6 +5,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.51] - 2026-12-12
+
+### Added
+
+- Prominent bordered usage-limit pills integrated directly into each provider's pane header (**Claude Code**, **Codex**, and **Codex CLI**) as well as the bottom status footer, with clearer progress bars, medium-weight percentages, and amber/red cap highlights (#594).
+
+### Fixed
+
+- Codex usage limits now map `primary`/`secondary` windows by `windowDurationMins` (so weekly-only plans like `prolite` show `7d` instead of `5h`), persist to `codex_usage.json` across restarts, probe on startup (zero tokens), and refresh automatically after both native `Codex` and terminal `Codex CLI` turns (#594).
+
 ## [0.0.50] - 2026-12-12
 
 ### Fixed
@@ -1179,7 +1189,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.50...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.51...HEAD
+[0.0.51]: https://github.com/mrbergeron83/kynex/compare/v0.0.50...v0.0.51
 [0.0.50]: https://github.com/mrbergeron83/kynex/compare/v0.0.49...v0.0.50
 [0.0.49]: https://github.com/mrbergeron83/kynex/compare/v0.0.48...v0.0.49
 [0.0.48]: https://github.com/mrbergeron83/kynex/compare/v0.0.47...v0.0.48

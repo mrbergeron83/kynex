@@ -288,6 +288,7 @@ fn steer_interrupt_and_rewind_protocol() {
     assert_eq!(intr[0]["params"]["turnId"], "turn-a");
 
     s.handle(json!({ "method": "turn/completed", "params": { "turn": { "id": "turn-a", "status": "interrupted" } } }));
+    assert_eq!(drain(&rx)[0]["method"], "account/rateLimits/read");
     let points = s.rewind_points();
     assert_eq!(points.len(), 1);
     assert_eq!(points[0].uuid, "turn-a");
@@ -416,6 +417,7 @@ fn fast_summary_review_diff_prediction_guardian_live_output_and_notices() {
 
     // Built-in review/start after turn completes
     s.handle(json!({ "method": "turn/completed", "params": { "turn": { "id": "t-1", "status": "completed" } } }));
+    assert_eq!(drain(&rx)[0]["method"], "account/rateLimits/read");
     s.start_review(ReviewTarget::BaseBranch("main".into()));
     let rev_req = drain(&rx);
     assert_eq!(rev_req[0]["method"], "review/start");

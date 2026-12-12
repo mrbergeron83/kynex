@@ -702,6 +702,9 @@ impl KynexApp {
             let name = self.agent_title(&ws, &meta_snapshot);
             self.sync_agent_alert(agent_id, &name, now, cx);
             if matches!(now, AgentState::Done | AgentState::Idle) && was == AgentState::Working {
+                if prov_id == agent_cli::CODEX_CLI {
+                    self.refresh_codex_usage(cx);
+                }
                 if let Some(project) = self.tile_projects.get(&ws).cloned() {
                     self.refresh_worktrees([&project], cx);
                 }
@@ -809,6 +812,9 @@ impl KynexApp {
                     let name = self.agent_title(&ws, &meta_snapshot);
                     self.sync_agent_alert(agent_id, &name, now, cx);
                     if matches!(now, AgentState::Done | AgentState::Idle) && was == AgentState::Working {
+                        if provider_id == agent_cli::CODEX_CLI {
+                            self.refresh_codex_usage(cx);
+                        }
                         if let Some(project) = self.tile_projects.get(&ws).cloned() {
                             self.refresh_worktrees([&project], cx);
                         }
@@ -933,6 +939,7 @@ impl KynexApp {
             .when(!doing.is_empty() && lamp_state == Lamp::Working, |d| {
                 d.child(div().flex_none().max_w(px(160.)).truncate().text_color(t.text_placeholder).child(doing))
             })
+            .children(self.render_pane_usage(pane, live_meta.provider.as_deref(), cx))
             .when(live_meta.provider.is_some(), |d| {
                 d.child(
                     icon_button(("agent-restart", n), Icon::Refresh, cx)
