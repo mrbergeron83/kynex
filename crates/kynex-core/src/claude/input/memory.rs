@@ -39,11 +39,31 @@ impl Target {
             Target::User => home.join(".claude").join("CLAUDE.md"),
         }
     }
+    /// The file it names for a Codex session in `folder`; `None` if the home folder is unknown.
+    pub fn codex_file(self, folder: &Path) -> Option<PathBuf> {
+        Some(self.codex_path(folder, &dirs::home_dir()?))
+    }
+
+    /// The file it names for a Codex session in `folder`, with `home` the user's home folder.
+    pub fn codex_path(self, folder: &Path, home: &Path) -> PathBuf {
+        match self {
+            Target::Project => folder.join("AGENTS.md"),
+            Target::Local => folder.join("AGENTS.override.md"),
+            Target::User => home.join(".codex").join("AGENTS.md"),
+        }
+    }
 }
 
 /// Adds `note` to `target`'s file for a session in `folder`; returns the file. Blocks.
 pub fn add(target: Target, folder: &Path, note: &str) -> Result<PathBuf, String> {
     let path = target.file(folder).ok_or("Couldn't find your home folder")?;
+    append(&path, note)?;
+    Ok(path)
+}
+
+/// Adds `note` to `target`'s Codex memory file (`AGENTS.md`) for a session in `folder`. Blocks.
+pub fn add_codex(target: Target, folder: &Path, note: &str) -> Result<PathBuf, String> {
+    let path = target.codex_file(folder).ok_or("Couldn't find your home folder")?;
     append(&path, note)?;
     Ok(path)
 }
@@ -88,6 +108,9 @@ mod tests {
         assert_eq!(Target::Project.path(folder, home), Path::new("/p/CLAUDE.md"));
         assert_eq!(Target::Local.path(folder, home), Path::new("/p/CLAUDE.local.md"));
         assert_eq!(Target::User.path(folder, home), Path::new("/h/.claude/CLAUDE.md"));
+        assert_eq!(Target::Project.codex_path(folder, home), Path::new("/p/AGENTS.md"));
+        assert_eq!(Target::Local.codex_path(folder, home), Path::new("/p/AGENTS.override.md"));
+        assert_eq!(Target::User.codex_path(folder, home), Path::new("/h/.codex/AGENTS.md"));
     }
 
     #[test]

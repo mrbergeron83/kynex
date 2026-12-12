@@ -134,6 +134,7 @@ fn request_for(s: &session::Session, item: &Item) -> Option<Request> {
         Item::Permission { request_id, tool, input, suggestions, description, why, state: PermState::Pending } => {
             Some(Request {
                 id: request_id.clone(),
+                agent: "Claude",
                 tool: tool.clone(),
                 input: input.clone(),
                 suggestions: suggestions.clone(),
@@ -156,6 +157,7 @@ fn request_for_auto_denial(s: &session::Session, d: &session::AutoDenial) -> Req
     };
     Request {
         id: d.id.clone(),
+        agent: "Claude",
         tool: d.tool.clone(),
         input: d.input.clone(),
         suggestions: serde_json::Value::Null,

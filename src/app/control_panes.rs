@@ -532,6 +532,6 @@ fn claude_chat_answer(pane: PaneId, chat: &super::claude_chat::LiveClaudeChat, s
         "state": state,
         "session_id": chat.meta.session_id,
         "detail": (!chat.detail.is_empty()).then_some(chat.detail.as_str()),
-        "text": chat.view.0.read(cx).last_said(),
+        "text": chat.view.last_said(cx),
     })
 }

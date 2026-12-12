@@ -30,7 +30,7 @@ use crate::theme::{Palette, mono, theme};
 use crate::ui::input::{InputEvent, TextInput};
 use crate::ui::{Icon, icon, scrollbar};
 use preview::session_label;
-pub use preview::{diff_stat, preview, rules_label, title};
+pub use preview::{diff_stat, preview, rules_label, title_for};
 
 actions!(prompt, [SelectPrev, SelectNext, Confirm, Cancel, Tab, NextTab, PrevTab]);
 
@@ -68,6 +68,8 @@ pub struct Request {
     /// to add these rule(s) to project permissions and retry.
     pub auto_denied_rules: Vec<String>,
     pub kind: Kind,
+    /// Display name of the agent asking ("Claude" or "Codex").
+    pub agent: &'static str,
 }
 
 /// The answer, and a comment that goes to Claude with a yes (Tab on it).
@@ -96,9 +98,10 @@ pub struct PromptView {
 impl PromptView {
     /// `take_focus` puts the keyboard on it; a prompt for a pane you're not in must not.
     pub fn new(req: Request, take_focus: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let agent = if req.agent.is_empty() { "Claude" } else { req.agent };
         let no_hint = match req.tool.as_str() {
-            "ExitPlanMode" => "Tell Claude what to change in the plan",
-            _ => "Tell Claude what to do differently",
+            "ExitPlanMode" => format!("Tell {agent} what to change in the plan"),
+            _ => format!("Tell {agent} what to do differently"),
         };
         let feedback = cx.new(|cx| TextInput::new(cx).placeholder(no_hint));
         cx.subscribe_in(&feedback, window, |this, input, ev, _, cx| match ev {
@@ -114,7 +117,7 @@ impl PromptView {
         })
         .detach();
 
-        let comment = cx.new(|cx| TextInput::new(cx).placeholder("Add a comment for Claude"));
+        let comment = cx.new(|cx| TextInput::new(cx).placeholder(format!("Add a comment for {agent}")));
         cx.subscribe_in(&comment, window, |this, _, ev, window, cx| {
             if let (InputEvent::Submit, Some(n)) = (ev, this.commenting) {
                 this.pick(n, window, cx);
@@ -384,13 +387,11 @@ impl PromptView {
             .flex()
             .items_center()
             .gap_2()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.warning)
-                    .child(title(&self.req.tool, &self.req.input)),
-            )
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(t.warning).child(title_for(
+                self.req.agent,
+                &self.req.tool,
+                &self.req.input,
+            )))
             .when(self.queued > 0, |d| {
                 d.child(div().text_xs().text_color(t.text_muted).child(format!("+{} more", self.queued)))
             })
@@ -511,9 +512,9 @@ impl PromptView {
                 .when(!commenting, |d| d.on_click(cx.listener(move |this, _, window, cx| this.pick(n, window, cx))))
         });
         let no_label = match self.req.tool.as_str() {
-            "ExitPlanMode" => "No, keep planning (esc)",
-            CARD_TOOL => "Not now (esc)",
-            _ => "No, and tell Claude what to do differently",
+            "ExitPlanMode" => "No, keep planning (esc)".to_string(),
+            CARD_TOOL => "Not now (esc)".to_string(),
+            _ => format!("No, and tell {} what to do differently", self.req.agent),
         };
         let typed = self.feedback.read(cx).text().to_string();
         let no_body = if self.is_card() {

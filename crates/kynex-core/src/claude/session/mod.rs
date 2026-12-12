@@ -65,8 +65,14 @@ pub fn set_preview_maker(make: MakePreview) {
     let _ = MAKE_PREVIEW.set(make);
 }
 
+/// Makes a single [`Preview`] from raw image bytes using the app's registered preview maker.
+pub(crate) fn make_preview_from_bytes(media_type: &str, bytes: Vec<u8>) -> Option<Preview> {
+    let make = MAKE_PREVIEW.get()?;
+    make(media_type, bytes)
+}
+
 /// Previews of the images among `content`'s blocks, if the app makes them.
-fn previews_in(content: &Value) -> Vec<Preview> {
+pub(crate) fn previews_in(content: &Value) -> Vec<Preview> {
     let Some(make) = MAKE_PREVIEW.get() else { return Vec::new() };
     crate::claude::attach::images_in(content).into_iter().filter_map(|i| make(&i.media_type, i.bytes)).collect()
 }
@@ -95,6 +101,8 @@ pub struct Attachment {
     pub media_type: String,
     pub base64: String,
     pub preview: Preview,
+    /// Original file path on disk when dropped/picked (used by Codex `localImage` and tooltips).
+    pub path: Option<PathBuf>,
 }
 
 /// A thinking block: its text when the CLI shares it, and how long it took
@@ -126,7 +134,7 @@ impl Thought {
 
     /// Done: keeps how long it took, and `text` if none streamed in. A second
     /// block straight after joins this one.
-    fn finish(&mut self, text: &str) {
+    pub(crate) fn finish(&mut self, text: &str) {
         if self.text.is_empty() {
             self.text = text.to_string();
         } else if !text.is_empty() && self.text != text {
@@ -168,7 +176,7 @@ impl Timing {
         self.took.or_else(|| self.started.map(|s| s.elapsed()))
     }
 
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if let (Some(started), None) = (self.started, self.took) {
             self.took = Some(started.elapsed());
         }

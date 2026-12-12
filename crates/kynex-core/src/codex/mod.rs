@@ -2,7 +2,9 @@
 //! index for the sessions tree, building zero-trust `notify` overrides, and installing/updating it.
 //! Runs directly in an `agent_cli` terminal pane with its native TUI, sandbox, and auto-updater.
 
+pub mod app_server;
 pub mod log;
+pub mod session;
 pub mod setup;
 
 use std::path::{Path, PathBuf};

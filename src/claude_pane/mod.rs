@@ -670,7 +670,7 @@ impl Render for ClaudePane {
         div()
             .id("claude-pane")
             .track_focus(&self.focus)
-            .key_context("ClaudePane")
+            .key_context("ClaudePane ChatPane")
             .size_full()
             .flex()
             .flex_col()

@@ -105,7 +105,7 @@ impl KynexApp {
         let Some(c) = self.app_settings.as_ref().map(|s| &s.providers.codex) else { return div() };
         let section = div().flex().flex_col().gap_2().child(heading(
             "Codex",
-            "OpenAI's native `codex` CLI. Runs interactively in a terminal pane with its own sign-in, sandbox, and auto-updates.",
+            "OpenAI's native `codex` CLI. Opens in Kynex's native chat & composer with its own sign-in, sandbox, approvals, and auto-updates.",
             t,
         ));
         let (line, color) = match (&c.status, &c.login) {

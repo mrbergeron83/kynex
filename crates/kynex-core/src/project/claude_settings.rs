@@ -189,6 +189,12 @@ pub struct ClaudeSettings {
     /// [`crate::provider::DEFAULT_ANTIGRAVITY_MODEL`].
     #[serde(skip_serializing_if = "String::is_empty")]
     pub antigravity_model: String,
+    /// The model its new Codex sessions start on; empty is Codex's default.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub codex_model: String,
+    /// The reasoning effort its new Codex sessions start on; empty is Codex's default.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub codex_effort: String,
     /// Thinking turned off for this project's sessions (the composer's switch).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub thinking_off: bool,
