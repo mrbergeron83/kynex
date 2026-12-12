@@ -1,16 +1,18 @@
-//! The footer's usage-limit meters: the account's limits
-//! (`kynex_core::claude::usage`, from the CLI's `rate_limit_event`s), as the
-//! Claude panes last reported them, this run or the last.
+//! Usage-limit meters for Claude and Codex: rendered in each provider's own pane
+//! header (`render_pane_usage`) AND in the bottom status footer (`render_usage`,
+//! `render_codex_usage`). Both persist across launches (`usage.json` and `codex_usage.json`).
 
 use std::time::Duration;
 
-use crate::ui::px;
-use gpui::{AnyElement, Context, div, prelude::*};
-use kynex_core::claude::usage::{self, Level, Limits, Window};
+use gpui::{AnyElement, AppContext, Context};
+use kynex_core::agent_cli;
+use kynex_core::claude::usage::{self, Limits};
+use kynex_core::codex::app_server;
+use kynex_core::layout::PaneId;
 
 use super::KynexApp;
+use crate::chat_ui::widgets::usage_pill;
 use crate::theme::theme;
-use crate::ui::Tooltip;
 
 /// How often the meter catches up with the clock: a window that resets empties.
 const TICK: Duration = Duration::from_secs(60);
@@ -36,7 +38,7 @@ impl KynexApp {
         .detach();
     }
 
-    /// A session's process reported the account's limits; kept for the next start.
+    /// A Claude session's process reported the account's limits; kept for the next start.
     pub(super) fn limits_reported(&mut self, limits: Limits, cx: &mut Context<Self>) {
         let limits = match &self.usage {
             Some(older) => older.clone().then(limits),
@@ -50,7 +52,7 @@ impl KynexApp {
         cx.notify();
     }
 
-    /// A Codex session reported the account's ChatGPT rate limits.
+    /// A Codex session or background probe reported the account's ChatGPT rate limits.
     pub(super) fn codex_limits_reported(&mut self, limits: Limits, cx: &mut Context<Self>) {
         let limits = match &self.codex_usage {
             Some(older) => older.clone().then(limits),
@@ -59,107 +61,65 @@ impl KynexApp {
         if self.codex_usage.as_ref() == Some(&limits) {
             return;
         }
-        self.codex_usage = Some(limits);
+        self.codex_usage = Some(limits.clone());
+        cx.background_spawn(async move { app_server::save_rate_limits(&limits) }).detach();
         cx.notify();
     }
 
-    /// Codex account 5-hour and weekly windows in the footer, when reported.
-    pub(super) fn render_codex_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = theme(cx).clone();
-        let now = usage::now();
-        let limits = self.codex_usage.as_ref()?.at(now);
-        let meter = |name: &'static str, w: Window| {
-            let level = w.level();
-            let color = match level {
-                Level::Ok => t.text_muted,
-                Level::Near => t.warning,
-                Level::Limited => t.error,
-            };
-            let text = match level {
-                Level::Limited => format!("Limited · {}", usage::until(w.resets_at.saturating_sub(now))),
-                _ => w.percent(),
-            };
-            let fill = (w.used.clamp(0.0, 1.0) * 28.0) as f32;
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(div().text_color(t.text_placeholder).child(name))
-                .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(t.border).child(
-                    div().h_full().w(px(fill)).rounded_full().bg(match level {
-                        Level::Ok => t.accent,
-                        _ => color,
-                    }),
-                ))
-                .child(div().text_color(color).child(text))
-        };
-        let meters: Vec<_> = [("5h", limits.five_hour), ("7d", limits.seven_day)]
-            .into_iter()
-            .filter_map(|(name, w)| Some(meter(name, w?)))
-            .collect();
-        (!meters.is_empty()).then(|| {
-            div()
-                .id("codex-usage")
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_1p5()
-                .text_xs()
-                .child(div().text_color(t.text_placeholder).child("Codex"))
-                .children(meters)
-                .tooltip(Tooltip::with_meta("Codex usage limits", limits.describe(now)))
-                .into_any_element()
+    /// Probes `codex app-server`'s `account/rateLimits/read` off the UI thread (zero tokens).
+    /// Called on startup and after `Codex CLI` terminal turns finish.
+    pub(super) fn refresh_codex_usage(&mut self, cx: &mut Context<Self>) {
+        if self.codex_usage_asking {
+            return;
+        }
+        self.codex_usage_asking = true;
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_spawn(async { app_server::read_rate_limits() }).await;
+            this.update(cx, |this, cx| {
+                this.codex_usage_asking = false;
+                if let Ok(Some(limits)) = res {
+                    this.codex_limits_reported(limits, cx);
+                }
+            })
+            .ok();
         })
+        .detach();
     }
 
-    /// The account's 5-hour and weekly windows side by side, "5h ▬ 42%  7d ▬ 53%",
-    /// then Fable's own weekly one once a Fable turn has reported it, with reset
-    /// times in the tooltip. Each turns amber close to its limit, and
-    /// red with the wait once it's hit.
-    pub(super) fn render_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let t = theme(cx).clone();
+    /// Usage pill shown directly inside a pane's header bar for its respective provider
+    /// (`Codex` / `Codex CLI` -> Codex limits; `Claude Code` -> Claude limits).
+    pub(super) fn render_pane_usage(
+        &self,
+        pane: PaneId,
+        provider: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Option<AnyElement> {
+        let provider = provider?;
+        let t = theme(cx);
         let now = usage::now();
-        let limits = self.usage.as_ref()?.at(now);
-        let meter = |name: &'static str, w: Window| {
-            let level = w.level();
-            let color = match level {
-                Level::Ok => t.text_muted,
-                Level::Near => t.warning,
-                Level::Limited => t.error,
-            };
-            let text = match level {
-                Level::Limited => format!("Limited · {}", usage::until(w.resets_at.saturating_sub(now))),
-                _ => w.percent(),
-            };
-            let fill = (w.used.clamp(0.0, 1.0) * 28.0) as f32;
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(div().text_color(t.text_placeholder).child(name))
-                .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(t.border).child(
-                    div().h_full().w(px(fill)).rounded_full().bg(match level {
-                        Level::Ok => t.accent,
-                        _ => color,
-                    }),
-                ))
-                .child(div().text_color(color).child(text))
-        };
-        let meters: Vec<_> = [("5h", limits.five_hour), ("7d", limits.seven_day), ("Fable", limits.fable)]
-            .into_iter()
-            .filter_map(|(name, w)| Some(meter(name, w?)))
-            .collect();
-        (!meters.is_empty()).then(|| {
-            div()
-                .id("usage")
-                .flex()
-                .items_center()
-                .gap_3()
-                .px_1p5()
-                .text_xs()
-                .children(meters)
-                .tooltip(Tooltip::with_meta("Claude usage limits", limits.describe(now)))
-                .into_any_element()
-        })
+        let n = pane as usize;
+        match provider {
+            agent_cli::CODEX | agent_cli::CODEX_CLI => {
+                let limits = self.codex_usage.as_ref()?;
+                usage_pill(("pane-codex-usage", n), None, "Codex usage limits", limits, now, t)
+            }
+            agent_cli::CLAUDE => {
+                let limits = self.usage.as_ref()?;
+                usage_pill(("pane-claude-usage", n), None, "Claude usage limits", limits, now, t)
+            }
+            _ => None,
+        }
+    }
+
+    /// Codex account usage pill in the bottom status footer.
+    pub(super) fn render_codex_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let limits = self.codex_usage.as_ref()?;
+        usage_pill("codex-usage", Some("Codex"), "Codex usage limits", limits, usage::now(), theme(cx))
+    }
+
+    /// Claude account usage pill in the bottom status footer.
+    pub(super) fn render_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let limits = self.usage.as_ref()?;
+        usage_pill("usage", Some("Claude"), "Claude usage limits", limits, usage::now(), theme(cx))
     }
 }

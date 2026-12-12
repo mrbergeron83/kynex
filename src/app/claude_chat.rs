@@ -788,6 +788,7 @@ impl KynexApp {
             .when(!doing.is_empty() && lamp_state == Lamp::Working, |d| {
                 d.child(div().flex_none().max_w(px(160.)).truncate().text_color(t.text_placeholder).child(doing))
             })
+            .children(self.render_pane_usage(pane, live_meta.provider.as_deref(), cx))
             .when(live_meta.provider.is_some(), |d| {
                 d.child(
                     icon_button(("claude-chat-restart", n), Icon::Refresh, cx)

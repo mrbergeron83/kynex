@@ -252,6 +252,7 @@ pub struct KynexApp {
     usage: Option<kynex_core::claude::usage::Limits>,
     /// Codex account rate limits, kept separate from Claude's (`usage_meter.rs`).
     codex_usage: Option<kynex_core::claude::usage::Limits>,
+    codex_usage_asking: bool,
     focus: FocusHandle,
 }
 
@@ -295,6 +296,7 @@ impl KynexApp {
         Self::watch_claude_sleep(cx);
         cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.probe_clis(cx))).detach();
         cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.load_openrouter(cx))).detach();
+        cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.refresh_codex_usage(cx))).detach();
         cx.spawn(async move |this, cx| this.update(cx, |this, cx| this.fold_worktree_tabs(cx))).detach();
 
         let group_name = cx.new(|cx| TextInput::new(cx).placeholder("Name"));
@@ -459,7 +461,8 @@ impl KynexApp {
             openrouter_credit: None,
             openrouter_credit_asking: false,
             usage: kynex_core::claude::usage::Limits::load(),
-            codex_usage: None,
+            codex_usage: kynex_core::codex::app_server::saved_rate_limits(),
+            codex_usage_asking: false,
             focus,
         }
     }

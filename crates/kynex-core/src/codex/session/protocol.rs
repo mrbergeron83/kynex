@@ -630,6 +630,8 @@ impl CodexSession {
                 self.state.live_cmd_output.clear();
                 self.state.live_mcp_progress.clear();
                 self.state.live_file_changes.clear();
+                let rl_id = self.state.alloc_id(OutgoingKind::RateLimits);
+                self.write_line(&json!({ "id": rl_id, "method": "account/rateLimits/read", "params": {} }));
                 if !self.hold_queue
                     && let Some(next) = self.queue.take_all()
                 {

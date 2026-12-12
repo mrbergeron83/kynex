@@ -45,7 +45,7 @@ too_many_arguments = "allow"
 # The desktop app (gpui); non-UI logic lives in `crates/kynex-core` (no gpui).
 [package]
 name = "kynex"
-version = "0.0.50"
+version = "0.0.51"
 edition.workspace = true
 license = "GPL-3.0-or-later"
 publish = false

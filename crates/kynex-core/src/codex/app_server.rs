@@ -773,6 +773,8 @@ pub fn parse_mcp_servers(result: &Value) -> (Vec<mcp::Server>, BTreeMap<String, 
 }
 
 /// Parses Codex's `account/rateLimits/read` or `account/rateLimits/updated` payload into Kynex's [`usage::Limits`].
+/// Maps windows by `windowDurationMins` (`>= 1440` mins -> weekly `seven_day`, `< 1440` -> `five_hour`),
+/// falling back to `primary` -> `five_hour` and `secondary` -> `seven_day` when duration is absent.
 pub fn parse_rate_limits(v: &Value) -> Option<usage::Limits> {
     let snap = if v["rateLimits"].is_object() { &v["rateLimits"] } else { v };
     let parse_win = |w: &Value| {
@@ -781,11 +783,26 @@ pub fn parse_rate_limits(v: &Value) -> Option<usage::Limits> {
         }
         let used = (w["usedPercent"].as_f64()? / 100.0).clamp(0.0, 1.0);
         let resets_at = w["resetsAt"].as_u64().unwrap_or(0);
-        Some(usage::Window { used, resets_at, limited: used >= 1.0 })
+        let duration_mins = w["windowDurationMins"].as_u64();
+        Some((usage::Window { used, resets_at, limited: used >= 1.0 }, duration_mins))
     };
+    let mut five_hour = None;
+    let mut seven_day = None;
+    for (is_secondary, slot) in [(false, &snap["primary"]), (true, &snap["secondary"])] {
+        let Some((win, duration_mins)) = parse_win(slot) else { continue };
+        let is_weekly = match duration_mins {
+            Some(mins) => mins >= 1440,
+            None => is_secondary,
+        };
+        if is_weekly {
+            seven_day.get_or_insert(win);
+        } else {
+            five_hour.get_or_insert(win);
+        }
+    }
     let limits = usage::Limits {
-        five_hour: parse_win(&snap["primary"]),
-        seven_day: parse_win(&snap["secondary"]),
+        five_hour,
+        seven_day,
         fable: None,
         overage: snap["credits"]["hasCredits"].as_bool().unwrap_or(false),
     };
@@ -987,6 +1004,61 @@ pub fn save_models(models: &[ModelInfo]) -> Result<(), String> {
     project::write_json(&dir.join("codex_models.json"), &models)
 }
 
+/// One-shot `codex app-server --stdio` probe returning the account's Codex rate limits.
+/// Costs zero tokens; call off the UI thread on startup or after a `Codex CLI` terminal turn.
+pub fn read_rate_limits() -> Result<Option<usage::Limits>, String> {
+    let program = super::program();
+    if !program.is_file() {
+        return Ok(None);
+    }
+    let mut cmd = crate::cli::command(&program);
+    cmd.args(["app-server", "--stdio"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child =
+        crate::process::dies_with_parent(&mut cmd).spawn().map_err(|e| format!("failed to start `codex`: {e}"))?;
+    let mut stdin = child.stdin.take().ok_or("no stdin on codex app-server")?;
+    let stdout = child.stdout.take().ok_or("no stdout on codex app-server")?;
+    let mut reader = BufReader::new(stdout);
+    let _ = writeln!(stdin, "{}", initialize_request(1));
+    let _ = stdin.flush();
+    let mut line = String::new();
+    let mut limits = None;
+    let mut initialized = false;
+    while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+        if let Ok(v) = serde_json::from_str::<Value>(&line) {
+            if !initialized && v["id"] == 1 {
+                initialized = true;
+                let _ = writeln!(stdin, "{}", initialized_notification());
+                let _ = writeln!(stdin, "{}", json!({ "id": 2, "method": "account/rateLimits/read", "params": {} }));
+                let _ = stdin.flush();
+            } else if v["id"] == 2 {
+                if v.get("result").is_some_and(|r| !r.is_null()) {
+                    limits = parse_rate_limits(&v["result"]);
+                }
+                break;
+            }
+        }
+        line.clear();
+    }
+    drop(stdin);
+    let _ = child.kill();
+    let _ = child.wait();
+    Ok(limits)
+}
+
+/// The Codex rate limits last reported, saved to `codex_usage.json`. Blocks on disk I/O.
+pub fn saved_rate_limits() -> Option<usage::Limits> {
+    let path = crate::paths::data_dir().join("codex_usage.json");
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// Saves Codex rate limits to `codex_usage.json` for the next launch. Blocks on disk I/O.
+pub fn save_rate_limits(limits: &usage::Limits) {
+    let dir = crate::paths::data_dir();
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = project::write_json(&dir.join("codex_usage.json"), limits);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,6 +1107,17 @@ mod tests {
         let limits = parse_rate_limits(&rl).unwrap();
         assert!((limits.five_hour.unwrap().used - 0.42).abs() < 1e-6);
         assert!(limits.seven_day.unwrap().limited);
+
+        // Weekly-only plan (e.g. prolite) reports 10080-minute window in `primary`.
+        let weekly_only = json!({
+            "rateLimits": {
+                "primary": { "usedPercent": 4, "windowDurationMins": 10080, "resetsAt": 1900500000 },
+                "secondary": null
+            }
+        });
+        let limits = parse_rate_limits(&weekly_only).unwrap();
+        assert!(limits.five_hour.is_none());
+        assert!((limits.seven_day.unwrap().used - 0.04).abs() < 1e-6);
 
         let plan = parse_plan(&json!({
             "plan": [

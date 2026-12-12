@@ -2,11 +2,12 @@
 //! disclosure rows, scrollable diff/code boxes, diff stats, MCP health badge,
 //! permission notes, `!` shell run cards, and composer mode/shortcut helpers.
 
-use gpui::{AnyElement, ElementId, Stateful, div, prelude::*};
+use gpui::{AnyElement, ElementId, FontWeight, Stateful, div, prelude::*};
 use kynex_core::claude::input::input_mode::InputMode;
 use kynex_core::claude::input::shell::Run;
 use kynex_core::claude::mcp;
 use kynex_core::claude::session::PermState;
+use kynex_core::claude::usage::{self, Level, Limits, Window};
 use serde_json::Value;
 
 use super::{Key, mode_colour};
@@ -75,6 +76,82 @@ pub fn diff_stat_badge(add: usize, del: usize, t: &Palette) -> impl IntoElement 
         .text_xs()
         .when(add > 0, |d| d.child(div().text_color(t.success).child(format!("+{add}"))))
         .when(del > 0, |d| d.child(div().text_color(t.error).child(format!("-{del}"))))
+}
+
+/// High-visibility bordered usage-limit pill (`5h ████ 42% · 7d ████ 53%`) used in pane headers
+/// and the bottom status footer. Turns amber near the cap (`>= 80%`) and red when limited.
+pub fn usage_pill(
+    id: impl Into<ElementId>,
+    provider: Option<&'static str>,
+    title: &'static str,
+    limits: &Limits,
+    now: u64,
+    t: &Palette,
+) -> Option<AnyElement> {
+    let at = limits.at(now);
+    let windows: Vec<(&'static str, Window)> = [("5h", at.five_hour), ("7d", at.seven_day), ("Fable", at.fable)]
+        .into_iter()
+        .filter_map(|(name, w)| Some((name, w?)))
+        .collect();
+    if windows.is_empty() {
+        return None;
+    }
+    let worst = windows.iter().map(|(_, w)| w.level()).max().unwrap_or(Level::Ok);
+    let (pill_bg, pill_border) = match worst {
+        Level::Ok => (t.panel, t.border),
+        Level::Near => (t.warning.opacity(0.12), t.warning.opacity(0.55)),
+        Level::Limited => (t.error.opacity(0.14), t.error.opacity(0.65)),
+    };
+    let bar_w = 36.0_f32;
+    let meters = windows.into_iter().map(|(name, w)| {
+        let level = w.level();
+        let (bar_color, text_color) = match level {
+            Level::Ok => (t.accent, t.text),
+            Level::Near => (t.warning, t.warning),
+            Level::Limited => (t.error, t.error),
+        };
+        let text = match level {
+            Level::Limited => format!("Limited · {}", usage::until(w.resets_at.saturating_sub(now))),
+            _ => w.percent(),
+        };
+        let clamped = w.used.clamp(0.0, 1.0) as f32;
+        let fill = if clamped > 0.0 { (clamped * bar_w).max(2.0) } else { 0.0 };
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(div().font_family(mono()).text_color(t.text_muted).child(name))
+            .child(
+                div()
+                    .w(px(bar_w))
+                    .h(px(5.))
+                    .rounded_full()
+                    .bg(t.border_variant)
+                    .when(fill > 0.0, |d| d.child(div().h_full().w(px(fill)).rounded_full().bg(bar_color))),
+            )
+            .child(div().font_family(mono()).font_weight(FontWeight::MEDIUM).text_color(text_color).child(text))
+    });
+    Some(
+        div()
+            .id(id)
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .h(px(20.))
+            .px_2()
+            .rounded_md()
+            .border_1()
+            .border_color(pill_border)
+            .bg(pill_bg)
+            .text_xs()
+            .when_some(provider, |d, p| {
+                d.child(div().font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(p))
+            })
+            .children(meters)
+            .tooltip(Tooltip::with_meta(title, at.describe(now)))
+            .into_any_element(),
+    )
 }
 
 /// The session's MCP servers as a status dot with hover details.
