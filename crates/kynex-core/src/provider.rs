@@ -62,12 +62,21 @@ pub enum Provider {
     /// ([`crate::antigravity`]), on the OpenRouter key instead of a Google
     /// login: Gemini (or any OpenRouter model) with Antigravity's tools.
     Antigravity,
+    /// OpenAI's Codex agent through the installed `codex` CLI (`codex app-server`),
+    /// with the user's ChatGPT / OpenAI login.
+    Codex,
 }
 
 impl Provider {
     /// Every provider, in the order pickers list them.
-    pub const ALL: [Provider; 5] =
-        [Provider::Anthropic, Provider::OpenRouter, Provider::OpenRouterChat, Provider::Grok, Provider::Antigravity];
+    pub const ALL: [Provider; 6] = [
+        Provider::Anthropic,
+        Provider::OpenRouter,
+        Provider::OpenRouterChat,
+        Provider::Grok,
+        Provider::Antigravity,
+        Provider::Codex,
+    ];
 
     /// Whether its sessions are an agent CLI over ACP ([`crate::acp`]) rather than `claude`.
     pub fn is_acp(self) -> bool {
@@ -80,10 +89,15 @@ impl Provider {
     }
 
     /// Whether its models take effort levels: Claude's `--effort`, Grok's
-    /// reasoning effort. OpenRouter's mostly don't, so OpenRouter sessions get
-    /// none and the picker hides.
+    /// reasoning effort, and Codex's reasoning effort. OpenRouter's mostly don't,
+    /// so OpenRouter sessions get none and the picker hides.
     pub fn takes_effort(self) -> bool {
-        matches!(self, Provider::Anthropic | Provider::Grok)
+        matches!(self, Provider::Anthropic | Provider::Grok | Provider::Codex)
+    }
+
+    /// Whether this provider runs over `codex app-server` JSON-RPC rather than `claude` stream-json.
+    pub fn is_codex(self) -> bool {
+        self == Provider::Codex
     }
 
     /// For `skip_serializing_if`: Anthropic, the default, isn't written.
@@ -124,10 +138,12 @@ impl Provider {
                 line.contains("claude.ai connectors are disabled")
                     || line.starts_with("[claude-code:unrecognized_model]")
             }
-            // `grok agent` logs on stderr, errors of its own included (an MCP server
-            // that needs signing in), and says what matters over ACP. Only a
-            // failure to start (a bad argument, a crash) is shown.
-            Provider::Grok | Provider::Antigravity => !(line.starts_with("error:") || line.contains("panicked")),
+            // `grok agent` and `codex app-server` log on stderr, errors of their own included,
+            // and say what matters over the protocol. Only a failure to start (a bad argument,
+            // a crash) is shown.
+            Provider::Grok | Provider::Antigravity | Provider::Codex => {
+                !(line.starts_with("error:") || line.starts_with("Error:") || line.contains("panicked"))
+            }
             _ => false,
         };
         !line.is_empty() && !noise
@@ -140,6 +156,7 @@ impl Provider {
             Provider::OpenRouterChat => "OpenRouter chat",
             Provider::Grok => "Grok",
             Provider::Antigravity => "Antigravity",
+            Provider::Codex => "Codex",
         }
     }
 
@@ -151,6 +168,7 @@ impl Provider {
             Provider::OpenRouterChat => "Any of your OpenRouter models, chat only: no tools, no files",
             Provider::Grok => "Grok Build in this folder, with its own login",
             Provider::Antigravity => "Google's Antigravity agent, on your OpenRouter key (Gemini and more)",
+            Provider::Codex => "OpenAI's Codex agent, with your ChatGPT or OpenAI login",
         }
     }
 }
@@ -197,6 +215,11 @@ pub enum Launch {
         key: String,
         model: String,
     },
+    /// The installed `codex` CLI (`codex app-server`). The model is a Codex model id;
+    /// empty is Codex's default.
+    Codex {
+        model: String,
+    },
 }
 
 /// Never prints the key.
@@ -214,6 +237,7 @@ impl std::fmt::Debug for Launch {
             Launch::Antigravity { model, .. } => {
                 f.debug_struct("Antigravity").field("key", &"<hidden>").field("model", model).finish()
             }
+            Launch::Codex { model } => f.debug_struct("Codex").field("model", model).finish(),
         }
     }
 }
@@ -262,6 +286,7 @@ impl Launch {
             Launch::Antigravity { key, .. } if !model.is_empty() => {
                 Launch::Antigravity { key: key.clone(), model: model.to_string() }
             }
+            Launch::Codex { .. } if !model.is_empty() => Launch::Codex { model: model.to_string() },
             _ => self.clone(),
         }
     }
@@ -273,7 +298,9 @@ impl Launch {
             Launch::OpenRouter { settings, .. } | Launch::OpenRouterChat { settings, .. } => {
                 Some(settings.model.as_str()).filter(|m| !m.trim().is_empty())
             }
-            Launch::Grok { model, .. } => Some(model.as_str()).filter(|m| !m.trim().is_empty()),
+            Launch::Grok { model, .. } | Launch::Codex { model } => {
+                Some(model.as_str()).filter(|m| !m.trim().is_empty())
+            }
             Launch::Antigravity { model, .. } => {
                 Some(model.as_str()).filter(|m| !m.trim().is_empty()).or(Some(DEFAULT_ANTIGRAVITY_MODEL))
             }
@@ -287,6 +314,7 @@ impl Launch {
             Launch::OpenRouterChat { .. } => Provider::OpenRouterChat,
             Launch::Grok { .. } => Provider::Grok,
             Launch::Antigravity { .. } => Provider::Antigravity,
+            Launch::Codex { .. } => Provider::Codex,
         }
     }
 
@@ -335,9 +363,9 @@ impl Launch {
                 set.push((MAX_OUTPUT_TOKENS, cap.to_string()));
                 (set, NOT_FOR_OPENROUTER.to_vec())
             }
-            // The chat harness, `grok` and `agy` take their own login (`agy`'s goes on its
+            // The chat harness, `grok`, `agy`, and `codex` take their own login (`agy`'s goes on its
             // command, `antigravity::command`). Nothing of it goes in `claude`'s environment.
-            Launch::OpenRouterChat { .. } | Launch::Grok { .. } | Launch::Antigravity { .. } => {
+            Launch::OpenRouterChat { .. } | Launch::Grok { .. } | Launch::Antigravity { .. } | Launch::Codex { .. } => {
                 (Vec::new(), Vec::new())
             }
         };

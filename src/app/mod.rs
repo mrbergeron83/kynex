@@ -13,6 +13,7 @@ mod appearance;
 mod attention;
 mod chat_settings;
 mod claude_chat;
+mod codex_chat;
 mod codex_setup;
 mod control;
 mod control_pane_layout;
@@ -249,6 +250,8 @@ pub struct KynexApp {
     openrouter_credit_asking: bool,
     /// The account's usage limits, as the CLI last reported them, this run or the last (`usage_meter.rs`).
     usage: Option<kynex_core::claude::usage::Limits>,
+    /// Codex account rate limits, kept separate from Claude's (`usage_meter.rs`).
+    codex_usage: Option<kynex_core::claude::usage::Limits>,
     focus: FocusHandle,
 }
 
@@ -456,6 +459,7 @@ impl KynexApp {
             openrouter_credit: None,
             openrouter_credit_asking: false,
             usage: kynex_core::claude::usage::Limits::load(),
+            codex_usage: None,
             focus,
         }
     }

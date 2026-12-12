@@ -5,8 +5,10 @@
 //! logic without UI lives in `kynex-core` (crates/kynex-core).
 
 mod app;
+mod chat_ui;
 mod chrome;
 mod claude_pane;
+mod codex_pane;
 mod file_links;
 mod git;
 mod git_pane;

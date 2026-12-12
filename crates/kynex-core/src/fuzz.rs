@@ -174,7 +174,7 @@ pub fn config_files(text: &str) {
 
 /// The CLI's stream-json output, one event per line, as a live session reads it.
 pub fn stream_json(text: &str) {
-    use crate::claude::{mcp, transcript, usage};
+    use crate::claude::usage;
     let mut s = Session::new(Kind::Chat, PathBuf::new());
     for line in text.lines() {
         if let Ok(v) = serde_json::from_str::<Value>(line) {
@@ -182,14 +182,39 @@ pub fn stream_json(text: &str) {
         }
         let _ = s.pulse().map(|p| p.label("Claude"));
     }
-    let _ = mcp::handoff(&s.items);
-    let _ = mcp::health(&s.mcp);
-    let _ = transcript::rows(&s.items);
+    let _ = crate::claude::mcp::handoff(&s.items);
+    let _ = crate::claude::mcp::health(&s.mcp);
+    let _ = crate::claude::transcript::rows(&s.items);
     if let Some(limits) = s.take_limits() {
         let now = limits.at(usage::now());
         let _ = [now.five_hour, now.seven_day].map(|w| w.map(|w| (w.percent(), w.level())));
         let _ = limits.describe(0);
     }
+}
+
+/// Codex App-Server v2 JSON-RPC messages (notifications, responses, approvals,
+/// `model/list`, `skills/list`, `mcpServerStatus/list`, `rateLimits`, `@image` linking).
+pub fn codex_app_server(text: &str) {
+    use std::sync::Arc;
+
+    use crate::claude::{mcp, transcript};
+    use crate::codex::app_server;
+    use crate::codex::session::CodexSession;
+    let mut s = CodexSession::new(PathBuf::new(), Arc::new(|| {}));
+    for line in text.lines() {
+        if let Ok(v) = serde_json::from_str::<Value>(line) {
+            let _ = app_server::parse_models(&v);
+            let _ = app_server::parse_skills(&v);
+            let _ = app_server::parse_mcp_servers(&v);
+            let _ = app_server::parse_rate_limits(&v);
+            let _ = app_server::parse_plan(&v);
+            s.handle(v);
+        }
+        let _ = s.pulse().map(|p| p.label("Codex"));
+    }
+    let _ = app_server::linked_image_paths(&PathBuf::new(), text);
+    let _ = mcp::health(&s.mcp);
+    let _ = transcript::rows(&s.items);
 }
 
 /// The chat transcript's Markdown parser (`markdown::parse`).

@@ -64,9 +64,9 @@ pub fn normalize_provider_id(raw: &str) -> String {
     }
 }
 
-/// Whether `provider` runs in Kynex's native `ClaudeChat` pane instead of a terminal PTY.
+/// Whether `provider` runs in Kynex's native chat pane (`ClaudePane`) instead of a terminal PTY.
 pub fn is_claude_chat(provider: &str) -> bool {
-    matches!(provider, CLAUDE | CLAUDE_OPENROUTER)
+    matches!(provider, CLAUDE | CLAUDE_OPENROUTER | CODEX)
 }
 
 /// Whether `provider` uses the saved OpenRouter key (Claude or Antigravity override).
@@ -176,7 +176,7 @@ pub fn catalog(rules: &[AgentRule], has_openrouter_key: bool) -> Vec<ProviderEnt
             id: CODEX.into(),
             label: "Codex".into(),
             short_badge: "Codex".into(),
-            description: "Pure `codex` CLI with your ChatGPT / OpenAI login".into(),
+            description: "Native Codex chat & composer with your ChatGPT / OpenAI login".into(),
             uses_openrouter: false,
             installed: codex_ok,
             builtin: true,
@@ -212,6 +212,9 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
     let (program, args) = match provider.as_str() {
         CLAUDE | CLAUDE_OPENROUTER => {
             return Err("Claude Code runs in Kynex's native ClaudeChat pane, not in a terminal PTY.".into());
+        }
+        CODEX => {
+            return Err("Codex runs in Kynex's native chat pane, not in a terminal PTY.".into());
         }
         AGY => {
             let program = resolve_agy()?;
@@ -259,25 +262,6 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
             }
             (program, args)
         }
-        CODEX => {
-            let program = resolve_codex()?;
-            let mut args = Vec::new();
-            if !crate::codex::user_has_notify_config()
-                && let Ok(exe) = std::env::current_exe()
-            {
-                args.push("-c".into());
-                args.push(crate::codex::notify_config_override(&exe));
-            }
-            if let Some(model) = req.model.map(str::trim).filter(|m| !m.is_empty()) {
-                args.push("-m".into());
-                args.push(model.to_string());
-            }
-            if let Some(id) = req.resume_id.filter(|s| !s.trim().is_empty()) {
-                args.push("resume".into());
-                args.push(id.to_string());
-            }
-            (program, args)
-        }
         other => {
             let rule = req
                 .rules
@@ -318,16 +302,6 @@ fn resolve_grok() -> Result<PathBuf, String> {
     } else {
         user_commands::find_program("grok", Path::new("."))
             .map_err(|_| "Grok Build (`grok`) isn't installed. Install it from Settings → Providers.".into())
-    }
-}
-
-fn resolve_codex() -> Result<PathBuf, String> {
-    let p = crate::codex::program();
-    if p.is_file() {
-        Ok(p)
-    } else {
-        user_commands::find_program("codex", Path::new("."))
-            .map_err(|_| "Codex CLI (`codex`) isn't installed. Install it from Settings → Providers.".into())
     }
 }
 
@@ -405,7 +379,8 @@ mod tests {
         assert!(!is_claude_chat(AGY));
         assert!(!is_claude_chat(AGY_OPENROUTER));
         assert!(!is_claude_chat(GROK));
-        assert!(!is_claude_chat("codex"));
+        assert!(is_claude_chat("codex"));
+        assert!(!is_claude_chat("cursor"));
     }
 
     #[test]

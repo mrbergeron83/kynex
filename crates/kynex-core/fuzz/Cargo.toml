@@ -169,3 +169,10 @@ path = "fuzz_targets/mentions.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "codex_app_server"
+path = "fuzz_targets/codex_app_server.rs"
+test = false
+doc = false
+bench = false

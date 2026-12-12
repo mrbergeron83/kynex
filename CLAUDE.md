@@ -2,11 +2,14 @@
 
 A native desktop workspace for interactive AI agent CLIs, written in Rust on gpui (Zed's UI
 framework, from crates.io as `gpui-pre`). Claude Code (`claude`, `claude-openrouter`) runs in
-Kynex's native `ClaudePane`; every other first-class provider (`agy`, `agy-openrouter`, `grok`,
-`codex`, plus `agent_rules` CLIs like `copilot`, `cursor`, `opencode`) runs its native interactive
-CLI directly inside a GPU terminal (`agent_cli`) pane, preserving native TUIs, permissions,
-and auto-updates. OpenRouter overrides are supported for Claude Code (`claude-openrouter`)
-and Antigravity (`agy-openrouter`).
+`ClaudePane` (`src/claude_pane/`) and OpenAI Codex (`codex`, over `codex app-server --stdio`
+JSON-RPC 2.0) runs in its own dedicated `CodexPane` (`src/codex_pane/`, backed by
+`kynex_core::codex::session::CodexSession`), with shared stateless widgets/keys/scroll helpers in
+`src/chat_ui/`. Every other first-class provider (`agy`, `agy-openrouter`, `grok`, plus
+`agent_rules` CLIs like `copilot`, `cursor`, `opencode`) runs its native interactive CLI directly
+inside a GPU terminal (`agent_cli`) pane, preserving native TUIs, permissions, and auto-updates.
+OpenRouter overrides are supported for Claude Code (`claude-openrouter`) and Antigravity
+(`agy-openrouter`).
 
 ## Reporting and proposing
 

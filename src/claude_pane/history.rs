@@ -4,8 +4,7 @@
 //! session's unsent draft, kept with the project so it survives a restart. The
 //! rules live in `kynex_core::claude::prompt_history`; this file only asks and draws.
 
-use std::cell::{RefCell, RefMut};
-use std::rc::Rc;
+use std::cell::RefMut;
 use std::time::{Duration, Instant};
 
 use crate::ui::px;
@@ -17,10 +16,7 @@ use super::ClaudePane;
 use super::keys::StashDraft;
 use crate::ui::completions::{Completion, completions};
 
-/// A project's history, one for all the panes on its folder (the app keeps them
-/// by folder), so one pane's sends and drafts don't overwrite another's.
-/// `None` until it's read from disk.
-pub type SharedHistory = Rc<RefCell<Option<History>>>;
+pub use crate::chat_ui::SharedHistory;
 
 /// Two Esc presses this close together clear the draft.
 const DOUBLE_ESC: Duration = Duration::from_millis(600);

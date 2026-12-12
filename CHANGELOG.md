@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.48] - 2026-12-11
+
+### Added
+
+- Dedicated native Codex chat & composer pane (`CodexPane`, backed by `CodexSession` over `codex app-server --stdio` JSON-RPC 2.0, cleanly decoupled from `ClaudePane` with shared `chat_ui` utilities): streaming replies and collapsible reasoning, interactive approval prompts (commands with session / execpolicy / network-policy amendments, unified multi-file `Patch` diffs, permissions, MCP elicitations) and multi-question `requestUserInput` forms, clipboard image paste + drag-and-drop + `@file` image linking (with preview chips and lightbox zoom) + inline `imageView`/`imageGeneration` thumbnails, live model & reasoning-effort pickers (persisted per project or pinned per session), Codex skills `/` popup, `#` memory notes to `AGENTS.md`/`AGENTS.override.md`/`~/.codex/AGENTS.md`, `!` shell runs, mid-turn steering (`turn/steer`), queued messages, `thread/compact/start`, `thread/fork`, `thread/revert` rewind (`Esc Esc`), `thread/name/set` rename sync, live plan/todo strip, context meter, MCP status, and separate Codex usage-limit meters in the footer (#588).
+
 ## [0.0.47] - 2026-12-11
 
 ### Added
@@ -1159,7 +1165,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.47...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.48...HEAD
+[0.0.48]: https://github.com/mrbergeron83/kynex/compare/v0.0.47...v0.0.48
 [0.0.47]: https://github.com/mrbergeron83/kynex/compare/v0.0.46...v0.0.47
 [0.0.46]: https://github.com/mrbergeron83/kynex/compare/v0.0.45...v0.0.46
 [0.0.45]: https://github.com/mrbergeron83/kynex/compare/v0.0.44...v0.0.45

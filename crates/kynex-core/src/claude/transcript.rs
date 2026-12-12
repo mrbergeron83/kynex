@@ -141,7 +141,7 @@ fn find_call<'a>(items: &[Item], run: &'a mut [Call], rows: &'a mut [Row], id: &
 
 /// File edits, whose success message says nothing the diff doesn't.
 pub fn edits(tool: &str) -> bool {
-    matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit")
+    matches!(tool, "Edit" | "MultiEdit" | "Write" | "NotebookEdit" | "Patch")
 }
 
 /// Whether a result is worth showing: errors always, an edit's "updated

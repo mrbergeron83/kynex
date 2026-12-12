@@ -82,9 +82,4 @@ pub enum ClaudeChatEvent {
     NoTools(String),
 }
 
-/// The app settings pages a chat pane opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SettingsPage {
-    Providers,
-    Keyboard,
-}
+pub use crate::chat_ui::SettingsPage;

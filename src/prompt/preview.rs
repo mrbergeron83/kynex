@@ -13,22 +13,33 @@ use crate::theme::{Palette, mono};
 use crate::ui::code;
 
 /// The headline for a request, e.g. "Allow Claude to run this command?".
-pub fn title(tool: &str, input: &Value) -> String {
+#[cfg(test)]
+fn title(tool: &str, input: &Value) -> String {
+    title_for("Claude", tool, input)
+}
+
+/// The headline for a request from `agent` ("Claude" or "Codex").
+pub fn title_for(agent: &str, tool: &str, input: &Value) -> String {
     let file = || input["file_path"].as_str().or(input["notebook_path"].as_str()).map(file_name).unwrap_or("this file");
     match tool {
-        "Bash" | "PowerShell" => "Allow Claude to run this command?".into(),
+        "Bash" | "PowerShell" => format!("Allow {agent} to run this command?"),
         "Edit" | "MultiEdit" | "NotebookEdit" => format!("Make this edit to {}?", file()),
-        "Write" => format!("Allow Claude to write {}?", file()),
-        "Read" => format!("Allow Claude to read {}?", file()),
-        "WebFetch" => format!("Allow Claude to fetch {}?", input["url"].as_str().unwrap_or("this page")),
-        "WebSearch" => {
-            format!("Allow Claude to search the web for \u{201c}{}\u{201d}?", input["query"].as_str().unwrap_or(""))
+        "Patch" => {
+            let count = input["changes"].as_array().map_or(0, Vec::len);
+            if count > 1 { format!("Apply edits to {count} files?") } else { format!("Make this edit to {}?", file()) }
         }
-        "ExitPlanMode" => "Ready to code? Here is Claude's plan:".into(),
-        "AskUserQuestion" => "Claude has a question".into(),
+        "Write" => format!("Allow {agent} to write {}?", file()),
+        "Read" => format!("Allow {agent} to read {}?", file()),
+        "Permissions" => format!("Grant {agent} these permissions?"),
+        "WebFetch" => format!("Allow {agent} to fetch {}?", input["url"].as_str().unwrap_or("this page")),
+        "WebSearch" => {
+            format!("Allow {agent} to search the web for \u{201c}{}\u{201d}?", input["query"].as_str().unwrap_or(""))
+        }
+        "ExitPlanMode" => format!("Ready to code? Here is {agent}'s plan:"),
+        "AskUserQuestion" => format!("{agent} has a question"),
         super::CARD_TOOL => format!("{}?", input["title"].as_str().unwrap_or("Change something in Kynex")),
         // MCP calls say what they'll do: `Click "Delete repository" in Edge?`.
-        _ => mcp::ask(tool, input).unwrap_or_else(|| format!("Allow Claude to use {tool}?")),
+        _ => mcp::ask(tool, input).unwrap_or_else(|| format!("Allow {agent} to use {tool}?")),
     }
 }
 
@@ -109,9 +120,42 @@ fn edits(tool: &str, input: &Value) -> Option<Vec<(String, String)>> {
 
 /// Lines added and removed by a file-editing tool call, or `None` for other tools.
 pub fn diff_stat(tool: &str, input: &Value) -> Option<(usize, usize)> {
+    if tool == "Patch" {
+        let changes = input["changes"].as_array()?;
+        let (mut add, mut del) = (0usize, 0usize);
+        for ch in changes {
+            for (sign, _) in parse_unified_diff(ch["diff"].as_str().unwrap_or("")) {
+                match sign {
+                    '+' => add += 1,
+                    '-' => del += 1,
+                    _ => {}
+                }
+            }
+        }
+        return Some((add, del));
+    }
     let lines = edits(tool, input)?.iter().flat_map(|(old, new)| diff(old, new)).collect::<Vec<_>>();
     let count = |sign| lines.iter().filter(|(s, _)| *s == sign).count();
     Some((count('+'), count('-')))
+}
+
+fn parse_unified_diff(raw: &str) -> Vec<(char, String)> {
+    raw.lines()
+        .filter(|l| {
+            !l.starts_with("+++")
+                && !l.starts_with("---")
+                && !l.starts_with("@@")
+                && !l.starts_with("diff --git")
+                && !l.starts_with("index ")
+                && !l.starts_with("\\ No newline")
+        })
+        .map(|l| match l.as_bytes().first() {
+            Some(b'+') => ('+', l[1..].to_string()),
+            Some(b'-') => ('-', l[1..].to_string()),
+            Some(b' ') => (' ', l[1..].to_string()),
+            _ => (' ', l.to_string()),
+        })
+        .collect()
 }
 
 /// What the tool will do: the command, the edit as a diff, the file to write…
@@ -146,6 +190,26 @@ pub fn preview(tool: &str, input: &Value, t: &Palette) -> impl IntoElement + use
         }
         "NotebookEdit" => {
             el.children(path_line(input)).child(diff_lines(None, "", input["new_source"].as_str().unwrap_or(""), t))
+        }
+        "Patch" => {
+            let changes = input["changes"].as_array();
+            el.children(changes.into_iter().flatten().enumerate().map(|(n, ch)| {
+                let p = ch["path"].as_str();
+                let kind = ch["kind"].as_str().unwrap_or("update");
+                let label = match (p, kind) {
+                    (Some(p), "add") => format!("{p} (new file)"),
+                    (Some(p), "delete") => format!("{p} (deleted)"),
+                    (Some(p), _) => p.to_string(),
+                    (None, _) => String::new(),
+                };
+                let lines = parse_unified_diff(ch["diff"].as_str().unwrap_or(""));
+                div()
+                    .when(n > 0, |d| d.mt_2().pt_2().border_t_1().border_color(t.border_variant))
+                    .when(!label.is_empty(), |d| {
+                        d.child(div().font_family(mono()).text_xs().text_color(t.text_muted).pb_1().child(label))
+                    })
+                    .child(render_diff_rows(p, lines, None, t))
+            }))
         }
         "Read" => el.children(path_line(input)),
         "WebFetch" => el.child(code(input["url"].as_str().unwrap_or(""))).children(
@@ -228,11 +292,20 @@ fn start_line(path: &str, old: &str, new: &str) -> Option<u32> {
 
 /// The edit as diff lines, highlighted for `path`'s language, on the add / remove colours.
 fn diff_lines(path: Option<&str>, old: &str, new: &str, t: &Palette) -> impl IntoElement + use<> {
-    const MAX_LINES: usize = 400;
-    let (skipped, mut lines) = diff_at(old, new);
+    let (skipped, lines) = diff_at(old, new);
     let numbers = path
         .and_then(|p| start_line(p, old, new))
         .map(|start| kynex_core::claude::edit_lines::number(start + skipped as u32, lines.iter().map(|(s, _)| *s)));
+    render_diff_rows(path, lines, numbers, t)
+}
+
+fn render_diff_rows(
+    path: Option<&str>,
+    mut lines: Vec<(char, String)>,
+    numbers: Option<Vec<u32>>,
+    t: &Palette,
+) -> impl IntoElement + use<> {
+    const MAX_LINES: usize = 400;
     let more = lines.len().saturating_sub(MAX_LINES);
     lines.truncate(MAX_LINES);
     let tokens = path.and_then(Lang::from_path).map(|lang| {
@@ -299,6 +372,8 @@ mod tests {
         let bash = json!([{ "type": "addRules", "behavior": "allow", "destination": "localSettings",
             "rules": [{ "toolName": "Bash", "ruleContent": "npm view *" }] }]);
         assert_eq!(session_label(&bash).unwrap(), "Yes, and don't ask again for `npm view *` commands this session");
+        let codex = json!([{ "type": "codexSession" }]);
+        assert_eq!(session_label(&codex).unwrap(), "Yes, and don't ask again this session");
         assert_eq!(session_label(&json!([])), None);
         assert_eq!(session_label(&Value::Null), None);
     }
@@ -306,6 +381,16 @@ mod tests {
     #[test]
     fn titles_name_the_target() {
         assert_eq!(title("Edit", &json!({ "file_path": "C:\\src\\main.rs" })), "Make this edit to main.rs?");
+        assert_eq!(title_for("Codex", "Bash", &json!({ "command": "cargo test" })), "Allow Codex to run this command?");
+        assert_eq!(
+            title_for("Codex", "Patch", &json!({ "file_path": "src/lib.rs", "changes": [{"path": "src/lib.rs"}] })),
+            "Make this edit to lib.rs?"
+        );
+        assert_eq!(
+            title_for("Codex", "Patch", &json!({ "changes": [{"path": "a.rs"}, {"path": "b.rs"}] })),
+            "Apply edits to 2 files?"
+        );
+        assert_eq!(title_for("Codex", "Permissions", &json!({})), "Grant Codex these permissions?");
         assert_eq!(title("mcp__github__create_issue", &json!({})), "Allow Claude to use create_issue from github?");
         assert_eq!(
             title("mcp__playwright-edge__browser_navigate", &json!({ "url": "https://x.dev" })),
@@ -331,6 +416,13 @@ mod tests {
             json!({ "edits": [{ "old_string": "a", "new_string": "b" }, { "old_string": "c", "new_string": "" }] });
         assert_eq!(diff_stat("MultiEdit", &multi), Some((1, 2)));
         assert_eq!(diff_stat("Write", &json!({ "content": "1\n2\n3" })), Some((3, 0)));
+        assert_eq!(
+            diff_stat(
+                "Patch",
+                &json!({ "changes": [{ "path": "a.rs", "diff": "@@ -1,2 +1,3 @@\n keep\n-old\n+new1\n+new2\n" }] })
+            ),
+            Some((2, 1))
+        );
         assert_eq!(diff_stat("Bash", &json!({ "command": "ls" })), None);
     }
 }

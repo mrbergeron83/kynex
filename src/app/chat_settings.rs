@@ -35,8 +35,9 @@ impl KynexApp {
         self.save();
         project::set_bypass_allowed(on);
         if !on {
-            for chat in self.claude_chats.values() {
-                chat.view.0.update(cx, |v, cx| v.leave_bypass(cx));
+            let views: Vec<_> = self.claude_chats.values().map(|c| c.view.clone()).collect();
+            for view in views {
+                view.leave_bypass(cx);
             }
         }
         cx.notify();
@@ -58,8 +59,9 @@ impl KynexApp {
     fn set_column(&mut self, w: ColumnWidth, cx: &mut Context<Self>) {
         self.saved.column = w;
         self.save();
-        for chat in self.claude_chats.values() {
-            chat.view.0.update(cx, |v, cx| v.set_column(w, cx));
+        let views: Vec<_> = self.claude_chats.values().map(|c| c.view.clone()).collect();
+        for view in views {
+            view.set_column(w, cx);
         }
         cx.notify();
     }

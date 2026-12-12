@@ -90,7 +90,7 @@ impl Drop for Tree {
 
 /// Ends `child` and every process it started, then reaps it. On Unix it heads
 /// a process group; on Windows `taskkill /T` follows the parent links.
-fn kill_tree(child: &mut Child) {
+pub(crate) fn kill_tree(child: &mut Child) {
     // Gone already: its id may belong to someone else by now.
     if !matches!(child.try_wait(), Ok(None)) {
         return;

@@ -298,8 +298,8 @@ pub fn bind_keys(cx: &mut App) {
     let mut bindings = Vec::new();
     let mut close_keys = None;
     let mut in_effect = Vec::new();
-    // The Claude pane's own keys.
-    let pane_keys: &[(&str, &str)] = &crate::claude_pane::keys::SHORTCUTS;
+    // Shared chat-pane keys (ClaudePane & CodexPane).
+    let pane_keys: &[(&str, &str)] = &crate::chat_ui::keys::SHORTCUTS;
     for &(name, default) in SHORTCUTS.iter().chain(PREFIXED).chain(pane_keys) {
         let default = resolve(default, prefix);
         let user_keys = user.get(name).map(String::as_str).filter(|k| {
@@ -312,7 +312,7 @@ pub fn bind_keys(cx: &mut App) {
             !old && !alone
         });
         let keys = user_keys.map_or(default, |k| resolve(k, prefix));
-        if crate::claude_pane::keys::esc_esc(name, keys) {
+        if crate::chat_ui::keys::esc_esc(name, keys) {
             in_effect.push((name, keys.to_string()));
             continue;
         }
@@ -328,7 +328,7 @@ pub fn bind_keys(cx: &mut App) {
         if name == "close_tab" {
             close_keys = Some(keys);
         }
-        if let Some(binding) = prefixed_binding(name, keys).or_else(|| crate::claude_pane::keys::binding(name, keys)) {
+        if let Some(binding) = prefixed_binding(name, keys).or_else(|| crate::chat_ui::keys::binding(name, keys)) {
             bindings.push(binding);
             continue;
         }
@@ -358,7 +358,7 @@ pub fn bind_keys(cx: &mut App) {
             _ => KeyBinding::new(keys, Interrupt, c),
         });
     }
-    bindings.extend(crate::claude_pane::keys::transcript_bindings());
+    bindings.extend(crate::chat_ui::keys::transcript_bindings());
     if let Some(keys) = close_keys {
         bindings.push(KeyBinding::new(keys, ClosePaneOrTab, Some("Pane")));
     }

@@ -225,7 +225,7 @@ impl ClaudePane {
                     .px_1()
                     .text_xs()
                     .child(icon(which, color).size_3p5())
-                    .child(div().text_color(t.text_muted).child(prompt::title(tool, input)))
+                    .child(div().text_color(t.text_muted).child(prompt::title_for("Claude", tool, input)))
                     .child(div().text_color(color).child(note))
                     .into_any_element()
             }

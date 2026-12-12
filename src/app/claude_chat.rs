@@ -27,6 +27,7 @@ use super::agent_cli::AgentId;
 use super::agent_picker::AgentPickerState;
 use super::menus::Menu;
 use crate::claude_pane::{ClaudeChatConfig, ClaudeChatEvent, ClaudePane, SettingsPage};
+use crate::codex_pane::CodexPane;
 use crate::theme::{mono, theme};
 use crate::ui::pane_drag::pane_handle;
 use crate::ui::{Icon, Lamp, Tooltip, icon_button, lamp, px};
@@ -44,30 +45,90 @@ pub(super) struct LiveClaudeChat {
     pub custom_title: Option<String>,
 }
 
-/// The pane a [`LiveClaudeChat`] draws in.
+/// The pane a live native chat draws in: either [`ClaudePane`] or [`CodexPane`].
 #[derive(Clone)]
-pub(super) struct ChatView(pub Entity<ClaudePane>);
+pub(super) enum ChatView {
+    Claude(Entity<ClaudePane>),
+    Codex(Entity<CodexPane>),
+}
 
 impl ChatView {
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
-        let handle = self.0.read(cx).focus_handle(cx);
+        let handle = match self {
+            Self::Claude(e) => e.read(cx).focus_handle(cx),
+            Self::Codex(e) => e.read(cx).focus_handle(cx),
+        };
         handle.focus(window, cx);
     }
 
     pub fn stop(&self, cx: &mut App) {
-        self.0.update(cx, |v, cx| v.stop(cx));
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.stop(cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.stop(cx)),
+        }
     }
 
     pub fn cancel_turn(&self, cx: &mut App) {
-        self.0.update(cx, |v, cx| v.cancel_turn(cx));
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.cancel_turn(cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.cancel_turn(cx)),
+        }
     }
 
     pub fn send_external_prompt(&self, text: String, cx: &mut App) {
-        self.0.update(cx, |v, cx| v.send_external_prompt(text, cx));
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.send_external_prompt(text, cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.send_external_prompt(text, cx)),
+        }
+    }
+
+    pub fn last_said<'a>(&self, cx: &'a App) -> &'a str {
+        match self {
+            Self::Claude(e) => e.read(cx).last_said(),
+            Self::Codex(e) => e.read(cx).last_said(),
+        }
+    }
+
+    pub fn set_given_name(&self, name: Option<String>, cx: &mut App) {
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.set_given_name(name, cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.set_given_name(name, cx)),
+        }
+    }
+
+    pub fn set_column(&self, column: kynex_core::claude::column::ColumnWidth, cx: &mut App) {
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.set_column(column, cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.set_column(column, cx)),
+        }
+    }
+
+    pub fn leave_bypass(&self, cx: &mut App) {
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.leave_bypass(cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.leave_bypass(cx)),
+        }
+    }
+
+    pub fn sleep_if_idle(&self, after: std::time::Duration, now: std::time::Instant, cx: &mut App) {
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.sleep_if_idle(after, now, cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.sleep_if_idle(after, now, cx)),
+        }
+    }
+
+    pub fn settings_changed(&self, dir: &Path, cx: &mut App) {
+        match self {
+            Self::Claude(e) => e.update(cx, |v, cx| v.settings_changed(dir, cx)),
+            Self::Codex(e) => e.update(cx, |v, cx| v.settings_changed(dir, cx)),
+        }
     }
 
     fn element(&self) -> AnyElement {
-        self.0.clone().into_any_element()
+        match self {
+            Self::Claude(e) => e.clone().into_any_element(),
+            Self::Codex(e) => e.clone().into_any_element(),
+        }
     }
 }
 
@@ -88,8 +149,9 @@ impl KynexApp {
     fn sleep_idle_claude_chats(&mut self, cx: &mut Context<Self>) {
         let Some(after) = self.saved.sleep_after.duration() else { return };
         let now = std::time::Instant::now();
-        for chat in self.claude_chats.values() {
-            chat.view.0.update(cx, |v, cx| v.sleep_if_idle(after, now, cx));
+        let views: Vec<ChatView> = self.claude_chats.values().map(|c| c.view.clone()).collect();
+        for view in views {
+            view.sleep_if_idle(after, now, cx);
         }
     }
 
@@ -182,6 +244,10 @@ impl KynexApp {
         cx: &mut Context<Self>,
     ) {
         let provider_id = agent_cli::normalize_provider_id(&provider_id);
+        if provider_id == agent_cli::CODEX {
+            self.launch_codex_chat(pane, ws, resume_session, fork_from, model, window, cx);
+            return;
+        }
         let default_model = if provider_id == agent_cli::CLAUDE_OPENROUTER {
             model.filter(|m| !m.trim().is_empty()).or_else(|| Some(self.saved.openrouter.default_model().to_string()))
         } else {
@@ -253,7 +319,7 @@ impl KynexApp {
             this.on_claude_chat_event(agent_id, ev, window, cx);
         })
         .detach();
-        let view = ChatView(view);
+        let view = ChatView::Claude(view);
 
         let meta = AgentCliPane {
             provider: Some(provider_id.clone()),
@@ -407,7 +473,7 @@ impl KynexApp {
         }
     }
 
-    /// Pushes an updated custom session name to every live `ClaudePane` on `(cwd, session_id)`.
+    /// Pushes an updated custom session name to every live native chat pane on `(cwd, session_id)`.
     pub(super) fn sync_claude_chat_given_name(
         &self,
         cwd: &Path,
@@ -415,14 +481,14 @@ impl KynexApp {
         name: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let views: Vec<Entity<ClaudePane>> = self
+        let views: Vec<ChatView> = self
             .claude_chats
             .values()
             .filter(|c| same_folder(&c.cwd, cwd) && c.meta.session_id.as_deref() == Some(session_id))
-            .map(|c| c.view.0.clone())
+            .map(|c| c.view.clone())
             .collect();
         for view in views {
-            view.update(cx, |v, cx| v.set_given_name(name.clone(), cx));
+            view.set_given_name(name.clone(), cx);
         }
     }
 
@@ -467,7 +533,7 @@ impl KynexApp {
                             pending_name = chat.custom_title.take();
                         }
                         let prov_id = chat.meta.provider.clone().unwrap_or_else(|| agent_cli::CLAUDE.to_string());
-                        (chat.cwd.clone(), prov_id, chat.meta.clone(), changed, pending_name, chat.view.0.clone())
+                        (chat.cwd.clone(), prov_id, chat.meta.clone(), changed, pending_name, chat.view.clone())
                     })
                 else {
                     return;
@@ -484,7 +550,7 @@ impl KynexApp {
                         self.apply_session_rename(&ws, sid, &title, cx);
                     } else {
                         let given = self.given_name(&ws, sid);
-                        view.update(cx, |v, cx| v.set_given_name(given, cx));
+                        view.set_given_name(given, cx);
                         self.reread_sessions();
                         cx.notify();
                     }
@@ -599,8 +665,10 @@ impl KynexApp {
                 cx.notify();
             }
             ClaudeChatEvent::ProjectSettingsChanged(dir) => {
-                for chat in self.claude_chats.values().filter(|c| c.id != agent_id) {
-                    chat.view.0.update(cx, |v, cx| v.settings_changed(dir, cx));
+                let views: Vec<ChatView> =
+                    self.claude_chats.values().filter(|c| c.id != agent_id).map(|c| c.view.clone()).collect();
+                for view in views {
+                    view.settings_changed(dir, cx);
                 }
             }
             ClaudeChatEvent::ModelPinned(model) => {

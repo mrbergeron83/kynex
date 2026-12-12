@@ -152,6 +152,7 @@ impl ClaudePane {
                 media_type: "image/png".into(),
                 base64: png.base64,
                 preview: Arc::new(Image::from_bytes(ImageFormat::Png, png.bytes)),
+                path: None,
             }),
             Err(e) => {
                 self.toast(Toast::error(e), cx);

@@ -430,7 +430,7 @@ impl KynexApp {
                         div()
                             .text_xs()
                             .text_color(t.text_muted)
-                            .child("Choose a provider to launch — Claude Code opens in native chat; other CLIs open in a terminal pane (↑/↓ and Enter, or 1–9)."),
+                            .child("Choose a provider to launch — Claude Code and Codex open in native chat; other CLIs open in a terminal pane (↑/↓ and Enter, or 1–9)."),
                     )
                     .child(div().flex().flex_col().gap_1p5().children(rows))
                     .children(extra),

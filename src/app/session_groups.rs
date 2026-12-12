@@ -321,14 +321,14 @@ impl KynexApp {
         if let Some(chat) = self.claude_chats.get_mut(&agent_id) {
             chat.custom_title = clean.clone();
             chat.meta.title = clean.clone();
-            let (ws, meta, view) = (chat.cwd.clone(), chat.meta.clone(), chat.view.0.clone());
+            let (ws, meta, view) = (chat.cwd.clone(), chat.meta.clone(), chat.view.clone());
             if let Some(pane) = self.pane_showing_agent(agent_id)
                 && let Some(t) = self.tiles.get_mut(&ws)
             {
                 t.set_agent(pane, meta);
                 self.save_layouts(cx);
             }
-            view.update(cx, |v, cx| v.set_given_name(clean, cx));
+            view.set_given_name(clean, cx);
             cx.notify();
         }
     }
