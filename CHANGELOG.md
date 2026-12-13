@@ -5,6 +5,12 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.53] - 2026-12-12
+
+### Fixed
+
+- Codex and Claude now show a single-line preview of multiline commands and tool summaries so they no longer overlap nearby messages. Expand a tool to see its full input (#598).
+
 ## [0.0.52] - 2026-12-12
 
 ### Fixed
@@ -1196,7 +1202,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.52...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.53...HEAD
+[0.0.53]: https://github.com/mrbergeron83/kynex/compare/v0.0.52...v0.0.53
 [0.0.52]: https://github.com/mrbergeron83/kynex/compare/v0.0.51...v0.0.52
 [0.0.51]: https://github.com/mrbergeron83/kynex/compare/v0.0.50...v0.0.51
 [0.0.50]: https://github.com/mrbergeron83/kynex/compare/v0.0.49...v0.0.50

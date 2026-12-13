@@ -14,13 +14,13 @@ use kynex_core::{fmt, links};
 use super::ClaudePane;
 use super::Key;
 use super::transcript::ROW_PADDING;
+use crate::chat_ui::widgets::disclosure_row;
 use crate::markdown;
 use crate::prompt;
 use crate::theme::{Palette, mono, theme};
 use crate::ui::ease_height::ease_height;
 use crate::ui::scrollbar;
 use crate::ui::selectable::{Spot, selectable};
-use crate::ui::wash::wash;
 use crate::ui::{Icon, Tooltip, icon};
 
 impl ClaudePane {
@@ -297,22 +297,6 @@ impl ClaudePane {
                 .into_any_element(),
         }
     }
-}
-
-pub(super) fn disclosure_row(id: impl Into<gpui::ElementId>, expanded: bool, t: &Palette) -> gpui::Stateful<gpui::Div> {
-    let hover = t.hover;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap_1p5()
-        .h(px(22.))
-        .px_1()
-        .rounded_md()
-        .cursor_pointer()
-        .relative()
-        .child(wash(hover, None))
-        .child(icon(if expanded { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_placeholder).size_3())
 }
 
 /// A file edit drawn as a diff, in the same frame as [`code_box`].
