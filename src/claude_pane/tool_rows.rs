@@ -16,7 +16,8 @@ use kynex_core::{fmt, links};
 use super::ClaudeChatEvent;
 use super::ClaudePane;
 use super::Key;
-use super::transcript_rows::{code_box, diff_box, disclosure_row};
+use super::transcript_rows::{code_box, diff_box};
+use crate::chat_ui::widgets::{disclosure_row, tool_preview};
 use crate::prompt;
 use crate::theme::mono;
 use crate::theme::theme;
@@ -62,7 +63,15 @@ impl ClaudePane {
         // and not live, the summary spins for the run.
         let head = disclosure_row(("run", first), open, &t)
             .when(pending && !open && !live, |d| d.child(spinner(("run-spin", first), t.accent, px(12.))))
-            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(t.text_muted).child(run.summary.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(t.text_muted)
+                    .child(tool_preview(&run.summary)),
+            )
             .when(failed > 0, |d| {
                 d.child(div().flex_none().text_xs().text_color(t.error).child(format!("{failed} failed")))
             })
@@ -177,8 +186,8 @@ impl ClaudePane {
         let permission = call.permission.and_then(|p| match session.items.get(p) {
             Some(Item::Permission { state, .. }) => Some(match state {
                 PermState::Pending => ("waiting for you below".to_string(), t.warning),
-                PermState::Allowed(n) => (n.clone(), t.text_placeholder),
-                PermState::Denied(n) => (n.clone(), t.error),
+                PermState::Allowed(n) => (tool_preview(n), t.text_placeholder),
+                PermState::Denied(n) => (tool_preview(n), t.error),
             }),
             _ => None,
         });
@@ -197,7 +206,7 @@ impl ClaudePane {
                 .child("failed")
                 .tooltip(Tooltip::text(first))
         });
-        let summary_el = div().flex_1().min_w_0().truncate().child(summary.clone());
+        let summary_el = div().flex_1().min_w_0().truncate().child(tool_preview(summary));
         let summary_el = if described {
             summary_el.text_sm().text_color(t.text_muted)
         } else {
@@ -232,7 +241,9 @@ impl ClaudePane {
             .when(running, |d| d.child(spinner(("tool-spin", ix), t.accent, px(12.))))
             .child(div().flex_none().text_xs().font_weight(FontWeight::MEDIUM).text_color(t.text_muted).child(label))
             .child(summary_el)
-            .children(permission.map(|(note, color)| div().flex_none().text_xs().text_color(color).child(note)))
+            .children(permission.map(|(note, color)| {
+                div().flex_none().max_w(px(240.)).truncate().text_xs().text_color(color).child(note)
+            }))
             .children(timeout)
             .children(error_mark)
             .children(stat_lines.filter(|&(add, del)| add + del > 0).map(|(add, del)| stat(add, del, &t)))

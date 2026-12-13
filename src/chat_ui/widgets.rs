@@ -17,6 +17,16 @@ use crate::ui::selectable::{Spot, selectable};
 use crate::ui::wash::wash;
 use crate::ui::{Icon, Tooltip, icon, px, scrollbar, spinner};
 
+/// GPUI's truncate handles width, but explicit newlines still lay out multiple
+/// lines. Only shorten the header, keeping the original input for expansion.
+pub fn tool_preview(text: &str) -> String {
+    let text = text.trim();
+    match text.split_once(['\r', '\n', '\u{0085}', '\u{2028}', '\u{2029}']) {
+        Some((first, _)) => format!("{} …", first.trim_end()),
+        None => text.to_owned(),
+    }
+}
+
 /// A clickable flat disclosure row with a chevron and subtle hover wash.
 pub fn disclosure_row(id: impl Into<ElementId>, expanded: bool, t: &Palette) -> Stateful<gpui::Div> {
     let hover = t.hover;
@@ -26,6 +36,7 @@ pub fn disclosure_row(id: impl Into<ElementId>, expanded: bool, t: &Palette) -> 
         .items_center()
         .gap_1p5()
         .h(px(22.))
+        .overflow_hidden()
         .px_1()
         .rounded_md()
         .cursor_pointer()
@@ -317,4 +328,24 @@ pub fn composer_shortcuts_list(agent: &str, memory_file: &'static str, show_thin
         (fixed("Esc Esc"), "Go back to an earlier message".into()),
     ]);
     rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tool_preview;
+
+    #[test]
+    fn multiline_tool_headers_show_one_line_and_indicate_more() {
+        let script = "\r\n  pwsh -Command \"cargo build --release\r\nGet-Content README.md\r\ncargo test\"";
+        assert_eq!(tool_preview(script), "pwsh -Command \"cargo build --release …");
+        for separator in ["\n", "\r", "\r\n", "\u{0085}", "\u{2028}", "\u{2029}"] {
+            assert_eq!(tool_preview(&format!("Montréal  {separator}next")), "Montréal …");
+        }
+    }
+
+    #[test]
+    fn tool_headers_preserve_inline_spacing_and_ignore_blank_lines() {
+        assert_eq!(tool_preview("  echo 'a  b'\r\n"), "echo 'a  b'");
+        assert_eq!(tool_preview("\r\n \n"), "");
+    }
 }

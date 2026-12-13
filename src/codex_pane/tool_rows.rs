@@ -10,7 +10,7 @@ use kynex_core::claude::transcript::{Call, Run, shows_result};
 use kynex_core::links;
 
 use super::CodexPane;
-use crate::chat_ui::widgets::{code_box, diff_box, diff_stat_badge, disclosure_row};
+use crate::chat_ui::widgets::{code_box, diff_box, diff_stat_badge, disclosure_row, tool_preview};
 use crate::prompt;
 use crate::theme::{mono, theme};
 use crate::ui::{Icon, Tooltip, icon, icon_button, px, spinner};
@@ -71,7 +71,15 @@ impl CodexPane {
         });
         let head = disclosure_row(("codex-run", first), open, &t)
             .when(pending && !open && !live, |d| d.child(spinner(("codex-run-spin", first), t.accent, px(12.))))
-            .child(div().flex_1().min_w_0().truncate().text_sm().text_color(t.text_muted).child(run.summary.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .text_color(t.text_muted)
+                    .child(tool_preview(&run.summary)),
+            )
             .when(failed > 0, |d| {
                 d.child(div().flex_none().text_xs().text_color(t.error).child(format!("{failed} failed")))
             })
@@ -112,7 +120,7 @@ impl CodexPane {
             _ => None,
         });
         let running = self.session.busy && result.is_none();
-        let live_progress = running.then(|| self.session.live_progress(call_id).map(str::to_string)).flatten();
+        let live_progress = running.then(|| self.session.live_progress(call_id).map(tool_preview)).flatten();
         let live_output = running.then(|| self.session.live_output(call_id).map(str::to_string)).flatten();
         let failed = result.is_some_and(|(_, _, _, e)| e);
         let expanded = self.expand_tools || self.expanded.contains(&ix);
@@ -125,8 +133,8 @@ impl CodexPane {
         let permission = call.permission.and_then(|p| match self.session.items.get(p) {
             Some(Item::Permission { state, .. }) => Some(match state {
                 PermState::Pending => ("waiting for you below".to_string(), t.warning),
-                PermState::Allowed(n) => (n.clone(), t.text_placeholder),
-                PermState::Denied(n) => (n.clone(), t.error),
+                PermState::Allowed(n) => (tool_preview(n), t.text_placeholder),
+                PermState::Denied(n) => (tool_preview(n), t.error),
             }),
             _ => None,
         });
@@ -144,7 +152,7 @@ impl CodexPane {
                 .child("failed")
                 .tooltip(Tooltip::text(first))
         });
-        let summary_el = div().flex_1().min_w_0().truncate().child(summary.clone());
+        let summary_el = div().flex_1().min_w_0().truncate().child(tool_preview(summary));
         let summary_el = if described {
             summary_el.text_sm().text_color(t.text_muted)
         } else {
@@ -180,7 +188,9 @@ impl CodexPane {
                 live_progress
                     .map(|msg| div().flex_none().max_w(px(240.)).truncate().text_xs().text_color(t.accent).child(msg)),
             )
-            .children(permission.map(|(note, color)| div().flex_none().text_xs().text_color(color).child(note)))
+            .children(permission.map(|(note, color)| {
+                div().flex_none().max_w(px(240.)).truncate().text_xs().text_color(color).child(note)
+            }))
             .children(error_mark)
             .children(stat_lines.filter(|&(add, del)| add + del > 0).map(|(add, del)| diff_stat_badge(add, del, &t)))
             .children(open_file)
