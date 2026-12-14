@@ -67,6 +67,7 @@ pub enum OutgoingKind {
     ThreadResume,
     ThreadFork,
     ThreadItemsList,
+    SubagentItems(String),
     TurnStart,
     TurnSteer,
     TurnInterrupt,

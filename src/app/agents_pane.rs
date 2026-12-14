@@ -1,5 +1,8 @@
-//! The Agents pane: every active `agent_cli` pane across all open projects that is
-//! working, waiting for input, or finished. Clicking a row jumps directly to that pane.
+//! Active agents across projects. Parent rows jump to their panes and Codex
+//! child rows open a read-only transcript below the tree.
+
+mod subagents;
+pub(super) use subagents::SubagentUi;
 
 use std::path::Path;
 
@@ -10,6 +13,7 @@ use kynex_core::tiling::{Content, Tool};
 use kynex_core::workspace::same_folder;
 
 use super::KynexApp;
+use super::claude_chat::ChatView;
 use super::menus::Menu;
 use super::session_groups::RenamePlace;
 use crate::theme::{mono, theme};
@@ -38,7 +42,7 @@ impl KynexApp {
         }
     }
 
-    fn running_rows(&self) -> Vec<Row> {
+    fn running_rows(&self, cx: &Context<Self>) -> Vec<Row> {
         let mut rows = Vec::new();
         for inst in self.agent_instances.values() {
             let Some(provider_id) = inst.meta.provider.as_deref() else { continue };
@@ -65,7 +69,14 @@ impl KynexApp {
         }
         for chat in self.claude_chats.values() {
             let Some(provider_id) = chat.meta.provider.as_deref() else { continue };
-            let Some(state) = State::of_agent(chat.state) else { continue };
+            let state = match State::of_agent(chat.state) {
+                Some(state) => state,
+                None if matches!(&chat.view, ChatView::Codex(view) if view.read(cx).session.subagents.running()) => {
+                    State::Working
+                }
+                None if self.subagent_ui.inspecting(chat.id) => State::Finished,
+                None => continue,
+            };
             let project = self.tile_projects.get(&chat.cwd).cloned().unwrap_or_else(|| chat.cwd.clone());
             let doing = if !chat.detail.is_empty() && state == State::Working {
                 chat.detail.clone()
@@ -106,7 +117,8 @@ impl KynexApp {
                     .tooltip(Tooltip::for_action("Close the Agents pane", super::keys::ToggleAgents, ""))
                     .on_click(cx.listener(move |this, _, window, cx| this.close_tool_pane(pane, window, cx))),
             );
-        let rows = self.running_rows();
+        let inspector = self.subagent_inspector(cx);
+        let rows = self.running_rows(cx);
         let body: Vec<AnyElement> = if rows.is_empty() {
             vec![
                 div()
@@ -118,7 +130,14 @@ impl KynexApp {
                     .into_any_element(),
             ]
         } else {
-            rows.into_iter().enumerate().map(|(n, row)| self.running_row(n, row, cx)).collect()
+            rows.into_iter()
+                .enumerate()
+                .map(|(n, row)| {
+                    let id = row.pane;
+                    let parent = self.running_row(n, row, cx);
+                    self.agent_tree(id, parent, cx)
+                })
+                .collect()
         };
         div()
             .size_full()
@@ -127,6 +146,7 @@ impl KynexApp {
             .bg(t.panel)
             .child(pane_handle(header, Some(pane), "Agents"))
             .child(div().id("agents-list").flex_1().min_h_0().overflow_y_scroll().p_1().children(body))
+            .children(inspector)
             .into_any_element()
     }
 

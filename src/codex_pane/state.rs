@@ -27,6 +27,7 @@ pub enum CodexChatEvent {
     TitleChanged(String),
     Rename(String),
     TurnFinished,
+    SubagentsChanged,
     ForkRequested { from_session_id: String },
     RunInTerminal { command: String, shell: Option<kynex_core::terminal::ShellKind> },
     OpenFileChanges { cwd: PathBuf, path: PathBuf },

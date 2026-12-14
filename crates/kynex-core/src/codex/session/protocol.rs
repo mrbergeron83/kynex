@@ -27,7 +27,22 @@ impl CodexSession {
     fn handle_response(&mut self, v: Value) {
         let Some(id) = v["id"].as_u64() else { return };
         let Some(kind) = self.state.outgoing.remove(&id) else { return };
+        if let OutgoingKind::SubagentItems(thread) = &kind {
+            self.subagents.history(thread, id, &v);
+            return;
+        }
         self.finish_question_reply(id, v["error"].is_null());
+        // A short turn may already have completed and dispatched the queue
+        // before its start acknowledgement arrives.
+        if matches!(kind, OutgoingKind::TurnStart | OutgoingKind::ReviewStart)
+            && self
+                .state
+                .outgoing
+                .iter()
+                .any(|(&other, kind)| other > id && matches!(kind, OutgoingKind::TurnStart | OutgoingKind::ReviewStart))
+        {
+            return;
+        }
         if let Some(err) = v.get("error").filter(|e| !e.is_null()) {
             // Rate limits require ChatGPT auth; silently ignore on API-key accounts.
             if matches!(kind, OutgoingKind::RateLimits | OutgoingKind::SkillsList | OutgoingKind::McpStatus) {
@@ -129,6 +144,18 @@ impl CodexSession {
                         self.state.hydrated = true;
                     }
                 }
+                // Resuming an already running thread need not replay turn/started.
+                if kind == OutgoingKind::ThreadResume
+                    && thread["status"]["type"] == "active"
+                    && let Some(turn) = thread["turns"].as_array().and_then(|turns| turns.last())
+                    && turn["status"] == "inProgress"
+                    && let Some(id) = turn["id"].as_str()
+                {
+                    self.state.active_turn_id = Some(id.to_string());
+                    self.busy = true;
+                    self.finished = false;
+                    self.subagents.restore(id, turn, self.state.thread_id.as_deref());
+                }
                 self.flush_pending_turns();
             }
             OutgoingKind::ThreadItemsList => {
@@ -149,12 +176,16 @@ impl CodexSession {
                 self.revision += 1;
             }
             OutgoingKind::TurnStart | OutgoingKind::ReviewStart => {
-                if let Some(tid) = result["turn"]["id"].as_str() {
+                if self.busy
+                    && self.state.active_turn_id.is_none()
+                    && let Some(tid) = result["turn"]["id"].as_str()
+                {
                     self.state.active_turn_id = Some(tid.to_string());
                 }
             }
             OutgoingKind::ThreadRevert => {
                 self.items.clear();
+                self.subagents.clear();
                 self.async_questions.clear();
                 self.revision += 1;
                 self.perm_gen += 1;
@@ -174,7 +205,8 @@ impl CodexSession {
                     self.state.hydrated = true;
                 }
             }
-            OutgoingKind::ApproveGuardian
+            OutgoingKind::SubagentItems(_)
+            | OutgoingKind::ApproveGuardian
             | OutgoingKind::TurnSteer
             | OutgoingKind::TurnInterrupt
             | OutgoingKind::ThreadCompact
@@ -215,6 +247,7 @@ impl CodexSession {
     fn handle_server_request(&mut self, rpc_id: Value, method: &str, params: &Value) {
         self.quiet_since = Instant::now();
         let req_key = format!("codex-req-{}", rpc_id.to_string().trim_matches('"'));
+        let ix = self.items.len();
         match method {
             "item/commandExecution/requestApproval" => {
                 if self.mode == Mode::Bypass {
@@ -355,12 +388,48 @@ impl CodexSession {
                 self.write_line(&app_server::rpc_error(&rpc_id, -32601, &format!("Unsupported request: {method}")));
             }
         }
+        if let Some(Item::Permission { request_id, .. }) = self.items.get(ix)
+            && let Some(thread) = params["threadId"].as_str()
+        {
+            self.subagents.waiting(thread, request_id);
+        }
     }
 
     fn handle_notification(&mut self, method: &str, params: &Value) {
+        // The app server multiplexes child threads on this connection. Requests
+        // (including child approvals) are connection-wide and resolve by RPC ID.
+        if method == "serverRequest/resolved" {
+            self.resolve_question_request(&params["requestId"]);
+            let req_id = params["requestId"].to_string();
+            let key = format!("codex-req-{}", req_id.trim_matches('"'));
+            self.subagents.resolved(&key);
+            self.state.pending_requests.remove(&key);
+            self.cancel_permissions(|r| r == key);
+            return;
+        }
+        let owner = self.state.thread_id.as_deref().or(self.session_id.as_deref());
+        if method == "thread/started" {
+            self.subagents.discover(&params["thread"], owner);
+            return;
+        }
+        if let Some(thread) = params["threadId"].as_str()
+            && owner != Some(thread)
+        {
+            self.subagents.notify(thread, method, params);
+            return;
+        }
+        // Lifecycle events nest the ID under turn. Items and deltas use turnId.
+        // A subagent can share the parent's rootTurnId but has its own turn ID.
+        let turn_id = params["turn"]["id"].as_str().or_else(|| params["turnId"].as_str());
+        if let (Some(active), Some(incoming)) = (self.state.active_turn_id.as_deref(), turn_id)
+            && active != incoming
+        {
+            return;
+        }
         match method {
             "turn/started" => {
-                if let Some(tid) = params["turn"]["id"].as_str() {
+                if let Some(tid) = turn_id {
+                    self.subagents.begin(tid);
                     self.state.active_turn_id = Some(tid.to_string());
                     self.state.turn_started = Some(Instant::now());
                     if let Some(Item::User { text, .. }) =
@@ -374,15 +443,18 @@ impl CodexSession {
                 self.guardian_reviewing = false;
                 self.guardian_denial = None;
                 self.busy = true;
+                self.finished = false;
                 self.answered = false;
                 self.quiet_since = Instant::now();
             }
             "item/started" => {
+                self.subagents.activity(owner, &params["item"]);
                 self.answered = true;
                 self.quiet_since = Instant::now();
                 self.start_item(&params["item"]);
             }
             "item/completed" => {
+                self.subagents.activity(owner, &params["item"]);
                 self.answered = true;
                 self.quiet_since = Instant::now();
                 self.in_block = false;
@@ -614,18 +686,19 @@ impl CodexSession {
             "thread/compacted" => {
                 self.context.tokens = 0;
             }
-            "serverRequest/resolved" => {
-                self.resolve_question_request(&params["requestId"]);
-                let req_id = params["requestId"].to_string();
-                let key = format!("codex-req-{}", req_id.trim_matches('"'));
-                self.state.pending_requests.remove(&key);
-                self.cancel_permissions(|r| r == key);
-            }
             "turn/completed" => {
+                // A queued turn may be starting without an ID yet. Never let a
+                // duplicate completion close it or drain the queue a second time.
+                if !self.busy || self.state.active_turn_id.is_none() {
+                    return;
+                }
                 self.settle_thoughts();
-                let duration_ms = self.state.turn_started.take().map_or(0, |s| s.elapsed().as_millis() as u64);
+                let started = self.state.turn_started.take();
+                let duration_ms = params["turn"]["durationMs"]
+                    .as_u64()
+                    .unwrap_or_else(|| started.map_or(0, |s| s.elapsed().as_millis() as u64));
                 let status = params["turn"]["status"].as_str().unwrap_or("completed");
-                let is_error = status == "failed";
+                let is_error = matches!(status, "failed" | "interrupted");
                 if is_error && let Some(msg) = params["turn"]["error"]["message"].as_str().filter(|m| !m.is_empty()) {
                     self.items.push(Item::Error(msg.to_string()));
                 }

@@ -12,6 +12,12 @@ Compared Kynex's session dispatcher with the experimental TypeScript schema gene
 
 Replaying a saved message shows its text without reopening the question. A rejected steer leaves the form available for retry. Dismissing an agent message sends nothing. Dismissing a nonblocking request returns an empty answer map.
 
+## Subagents
+
+In Codex CLI 0.177.4 the Agents pane uses `thread/started` parent IDs, `subAgentActivity` task paths and collaboration calls to track nested threads. A child can report interactions with its parent. Only descendants belong in its branch. The main chat owns its own turn ID, completion recap and queue. Approvals still resolve by connection-wide request ID.
+
+Selecting a child reads `thread/items/list` in descending pages of 50 and merges the results with live messages by item ID. This view shows tasks, replies, plans and tool activity. It omits reasoning, renders images as text references and limits individual text and command output previews to 32 KiB. It never starts or resumes a child.
+
 ## Remaining gaps
 
 | Area | What the user can miss |
@@ -19,8 +25,8 @@ Replaying a saved message shows its text without reopening the question. A rejec
 | Command approvals | Kynex builds choices locally and omits `availableDecisions`, `additionalPermissions` and `networkApprovalContext` from the prompt. The choices and explanation can differ from the request. |
 | MCP input | `mcpServer/elicitation/request` uses a generic approval prompt. Accepting sends empty content even when the server asked for form fields. |
 | MCP output | A result with only `structuredContent` can appear empty. Kynex reads text and images from `content`. |
-| Thread history | Kynex omits `memoryCitation` on assistant messages and skips separate activity items such as `subAgentActivity`, `dynamicToolCall` and `sleep`. |
+| Thread history | The main transcript omits `memoryCitation` on assistant messages and skips separate activity items such as `dynamicToolCall` and `sleep`. |
 
-The dispatcher recognizes 5 of 10 server request methods, 31 of 90 notification methods and 12 of 19 thread item types. Unrecognized server requests receive JSON-RPC error `-32601`. Unrecognized notifications and items are skipped.
+The original 0.177.3 audit counted 5 of 10 server request methods, 31 of 90 notification methods and 12 of 19 thread item types before subagent tracking. Unrecognized server requests receive JSON-RPC error `-32601`. Unrecognized notifications and items are skipped.
 
 To repeat the comparison, run `codex app-server generate-ts --experimental --out <scratch-directory>`. Compare `ServerRequest.ts`, `ServerNotification.ts` and `v2/ThreadItem.ts` with [protocol.rs](../crates/kynex-core/src/codex/session/protocol.rs) and [items.rs](../crates/kynex-core/src/codex/session/items.rs). Check the field mappings in [app_server.rs](../crates/kynex-core/src/codex/app_server.rs) even when the method name matches.

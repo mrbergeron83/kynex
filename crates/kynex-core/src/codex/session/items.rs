@@ -46,7 +46,7 @@ impl CodexSession {
             if turn["status"].as_str() == Some("completed") || turn["status"].as_str() == Some("failed") {
                 self.items.push(Item::Result {
                     cost: 0.0,
-                    duration_ms: 0,
+                    duration_ms: turn["durationMs"].as_u64().unwrap_or(0),
                     is_error: turn["status"].as_str() == Some("failed"),
                     tools,
                     files,
