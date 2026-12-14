@@ -8,6 +8,7 @@
 mod async_questions;
 mod items;
 mod protocol;
+pub mod subagents;
 #[cfg(test)]
 mod tests;
 
@@ -72,6 +73,7 @@ pub struct CodexSession {
     /// Project folder for Kynex settings when `cwd` is a linked worktree.
     pub settings_dir: Option<PathBuf>,
     pub items: Vec<Item>,
+    pub subagents: subagents::Subagents,
     pub session_id: Option<String>,
     pub mode: Mode,
     /// Model selected for Codex turns (`""` = Codex default).
@@ -146,6 +148,7 @@ impl CodexSession {
             cwd,
             settings_dir: None,
             items: Vec::new(),
+            subagents: subagents::Subagents::default(),
             session_id: None,
             mode,
             model: String::new(),
@@ -321,7 +324,12 @@ impl CodexSession {
     }
 
     pub fn can_sleep(&self) -> bool {
-        !self.busy && !self.waiting() && self.async_questions.is_empty() && self.queue.is_empty() && !self.browser
+        !self.busy
+            && !self.subagents.running()
+            && !self.waiting()
+            && self.async_questions.is_empty()
+            && self.queue.is_empty()
+            && !self.browser
     }
 
     pub fn sleep_if_idle(&mut self, after: Duration, now: Instant) -> bool {
@@ -379,6 +387,7 @@ impl CodexSession {
             self.items.push(Item::User { text: text.clone(), images: all_previews });
             self.state.pending_turns.push(QueuedTurn { text, attachments, shell_blocks });
             self.busy = true;
+            self.finished = false;
             self.talked = true;
             self.conversation = true;
             self.answered = false;
@@ -391,6 +400,7 @@ impl CodexSession {
         let id = self.state.alloc_id(OutgoingKind::TurnStart);
         self.state.turn_started = Some(Instant::now());
         self.busy = true;
+        self.finished = false;
         self.talked = true;
         self.conversation = true;
         self.answered = false;
@@ -428,6 +438,7 @@ impl CodexSession {
         } else {
             self.state.pending_review = Some(target);
             self.busy = true;
+            self.finished = false;
             self.talked = true;
             self.conversation = true;
             self.answered = false;
@@ -440,6 +451,7 @@ impl CodexSession {
         let id = self.state.alloc_id(OutgoingKind::ReviewStart);
         self.state.turn_started = Some(Instant::now());
         self.busy = true;
+        self.finished = false;
         self.talked = true;
         self.conversation = true;
         self.answered = false;
@@ -580,6 +592,7 @@ impl CodexSession {
         }
         let req_id = request_id.clone();
         let Some(pending) = self.state.pending_requests.remove(&req_id) else { return };
+        self.subagents.resolved(&req_id);
 
         let comment = comment.trim();
         let (new_state, follow_up) = match &answer {
@@ -737,6 +750,7 @@ impl CodexSession {
         self.guardian_reviewing = false;
         self.cancel_permissions(|_| true);
         self.async_questions.clear();
+        self.subagents.clear();
         self.state.reset_connection();
     }
 

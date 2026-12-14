@@ -7,6 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 use serde_json::{Value, json};
 
 use super::CodexSession;
+use super::subagents::Status;
 use crate::claude::questions::{Form, Step};
 use crate::claude::session::{Answer, Attachment, Item, Preview};
 use crate::project::Mode;
@@ -28,6 +29,290 @@ fn drain(rx: &Receiver<String>) -> Vec<Value> {
 
 fn dummy_preview() -> Preview {
     Arc::new(())
+}
+
+fn with_worker() -> (CodexSession, Receiver<String>) {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.state.thread_id = Some("main".into());
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "main", "turn": { "id": "parent" } } }));
+    s.handle(json!({ "method": "thread/started", "params": { "thread": {
+        "id": "worker", "parentThreadId": "main", "agentNickname": "River", "agentRole": "reviewer"
+    } } }));
+    (s, rx)
+}
+
+fn activity(parent: &str, child: &str, path: &str, kind: &str) -> Value {
+    json!({ "method": "item/completed", "params": { "threadId": parent, "item": {
+        "type": "subAgentActivity", "agentThreadId": child, "agentPath": path, "kind": kind
+    } } })
+}
+
+#[test]
+fn subagent_tree_tracks_nested_tasks_once_and_keeps_completed_siblings() {
+    let (mut s, rx) = with_worker();
+    assert_eq!(s.subagents.get("worker").unwrap().name(), "River");
+    s.handle(activity("main", "worker", "/root/review", "started"));
+    s.handle(activity("main", "tests", "/root/tests", "started"));
+    s.handle(activity("worker", "nested", "/root/review/check", "started"));
+    s.handle(activity("worker", "main", "/root", "interacted"));
+    s.handle(activity("nested", "main", "/root", "interacted"));
+    s.handle(activity("worker", "other", "/root/other", "interacted"));
+    assert!(s.subagents.get("main").is_none());
+    assert!(s.subagents.get("other").is_none());
+    s.handle(activity("main", "tests", "/root/tests", "completed"));
+    s.handle(activity("unrelated", "other", "/root/other", "started"));
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "nested", "turn": { "id": "n1" } } }));
+    s.handle(json!({ "method": "item/started", "params": {
+        "threadId": "nested", "turnId": "n1", "item": { "id": "cmd", "type": "commandExecution", "command": "check" }
+    } }));
+    let rows: Vec<_> = s
+        .subagents
+        .tree(|_| false)
+        .into_iter()
+        .map(|(depth, a, branch)| (depth, a.name(), a.activity(), branch))
+        .collect();
+    assert_eq!(
+        rows,
+        [(0, "review", "Working", true), (1, "check", "Running command", false), (0, "tests", "Completed", false)]
+    );
+    assert!(s.subagents.take_changed());
+    let folded = s.subagents.tree(|id| id == "worker");
+    assert_eq!(folded.len(), 2);
+    assert_eq!(folded[1].1.name(), "tests");
+    s.handle(json!({ "method": "turn/completed", "params": {
+        "threadId": "nested", "turn": { "id": "n1", "status": "failed", "durationMs": 8350 }
+    } }));
+    s.handle(activity("worker", "nested", "/root/review/check", "completed"));
+    let check = s.subagents.get("nested").unwrap();
+    assert_eq!(check.status(), Status::Failed);
+    assert_eq!(check.elapsed().as_millis(), 8350);
+    assert!(s.busy && s.items.is_empty() && drain(&rx).is_empty());
+    s.handle(activity("main", "worker", "/root/review", "completed"));
+    assert!(!s.subagents.running());
+    assert_eq!(s.subagents.len(), 3);
+    s.handle(json!({ "method": "turn/completed", "params": { "threadId": "main", "turn": { "id": "parent" } } }));
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "main", "turn": { "id": "next" } } }));
+    assert!(s.subagents.is_empty());
+    s.handle(activity("main", "worker", "/root/review", "interacted"));
+    assert_eq!(s.subagents.get("worker").unwrap().status(), Status::Working);
+}
+
+#[test]
+fn child_restarts_ignore_stale_completions_and_track_input() {
+    let (mut s, _) = with_worker();
+    for turn in ["old", "current"] {
+        s.handle(json!({ "method": "turn/started", "params": { "threadId": "worker", "turn": { "id": turn } } }));
+    }
+    s.handle(json!({ "method": "turn/completed", "params": { "threadId": "worker", "turn": { "id": "old" } } }));
+    assert_eq!(s.subagents.get("worker").unwrap().status(), Status::Working);
+    s.handle(json!({ "method": "thread/status/changed", "params": {
+        "threadId": "worker", "status": { "type": "active", "activeFlags": ["waitingOnApproval"] }
+    } }));
+    assert_eq!(s.subagents.get("worker").unwrap().status(), Status::Waiting);
+    s.handle(json!({ "method": "thread/status/changed", "params": {
+        "threadId": "worker", "status": { "type": "active", "activeFlags": [] }
+    } }));
+    s.handle(json!({ "method": "item/tool/requestUserInput", "id": "q", "params": {
+        "threadId": "worker", "questions": [{ "id": "target", "question": "Which target?" }]
+    } }));
+    assert!(s.waiting());
+    assert_eq!(s.subagents.get("worker").unwrap().status(), Status::Waiting);
+    s.handle(json!({ "method": "serverRequest/resolved", "params": { "threadId": "worker", "requestId": "q" } }));
+    assert!(!s.waiting());
+    assert_eq!(s.subagents.get("worker").unwrap().status(), Status::Working);
+    s.handle(activity("main", "worker", "/root/review", "interrupted"));
+    assert_eq!(s.subagents.get("worker").unwrap().status(), Status::Interrupted);
+    s.kill();
+    assert!(s.subagents.is_empty());
+}
+
+#[test]
+fn inspecting_a_worker_reads_pages_without_resuming_or_mutating_the_parent() {
+    let (mut s, rx) = with_worker();
+    s.queue.push("later".into(), Vec::new());
+    s.inspect_subagent("unrelated", false);
+    s.inspect_subagent("worker", false);
+    s.inspect_subagent("worker", false);
+    let req = drain(&rx);
+    assert_eq!(req.len(), 1);
+    assert_eq!(req[0]["method"], "thread/items/list");
+    assert_eq!(req[0]["params"]["threadId"], "worker");
+    assert_eq!(req[0]["params"]["sortDirection"], "desc");
+    s.handle(json!({ "method": "item/agentMessage/delta", "params": {
+        "threadId": "worker", "itemId": "r", "delta": "Live"
+    } }));
+    s.handle(json!({ "id": req[0]["id"], "result": { "nextCursor": "older", "data": [
+        { "item": { "type": "agentMessage", "id": "r", "text": "Li" } },
+        { "item": { "type": "reasoning", "id": "hidden", "content": ["internal"] } },
+        { "item": { "type": "commandExecution", "id": "cmd", "command": "cargo test", "aggregatedOutput": "ok" } }
+    ] } }));
+    let log = &s.subagents.get("worker").unwrap().transcript;
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(log.entries[0].output, "ok");
+    assert_eq!(log.entries[1].text, "Live");
+    assert!(log.has_older());
+    s.inspect_subagent("worker", true);
+    let req = drain(&rx);
+    assert_eq!(req[0]["params"]["cursor"], "older");
+    s.handle(json!({ "id": req[0]["id"], "result": { "data": [
+        { "item": { "type": "userMessage", "id": "u", "content": [{ "type": "text", "text": "Test it" }] } }
+    ] } }));
+    s.handle(json!({ "method": "item/completed", "params": { "threadId": "worker",
+        "item": { "type": "agentMessage", "id": "r", "text": "Live reply" }
+    } }));
+    let log = &s.subagents.get("worker").unwrap().transcript;
+    assert_eq!(log.entries.len(), 3);
+    assert_eq!(log.entries[0].text, "Test it");
+    assert_eq!(log.entries[2].text, "Live reply");
+    assert!(!log.has_older());
+    assert!(s.busy && s.items.is_empty() && s.can_steer());
+    assert_eq!(s.queue.items().len(), 1);
+    assert_eq!(s.state.active_turn_id.as_deref(), Some("parent"));
+    assert!(drain(&rx).is_empty());
+}
+
+#[test]
+fn child_history_errors_are_local_and_retryable() {
+    let (mut s, rx) = with_worker();
+    s.inspect_subagent("worker", false);
+    let req = drain(&rx);
+    s.handle(json!({ "id": req[0]["id"], "error": { "message": "Not ready" } }));
+    assert!(s.items.is_empty() && s.busy);
+    assert_eq!(s.subagents.get("worker").unwrap().transcript.error.as_deref(), Some("Not ready"));
+    s.inspect_subagent("worker", true);
+    assert_eq!(drain(&rx).len(), 1);
+    assert!(s.subagents.get("worker").unwrap().transcript.loading());
+}
+
+#[test]
+fn child_command_output_survives_completion_and_late_history_is_ignored_after_reset() {
+    let (mut s, rx) = with_worker();
+    let command = json!({ "type": "commandExecution", "id": "exec", "command": "cargo check" });
+    s.handle(json!({ "method": "item/started", "params": { "threadId": "worker", "item": command } }));
+    s.handle(json!({ "method": "item/commandExecution/outputDelta", "params": {
+        "threadId": "worker", "itemId": "exec", "delta": "done"
+    } }));
+    s.handle(json!({ "method": "item/completed", "params": { "threadId": "worker", "item": command } }));
+    let log = &s.subagents.get("worker").unwrap().transcript;
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].output, "done");
+    assert!(s.live_output("exec").is_none());
+    s.inspect_subagent("worker", false);
+    let request = drain(&rx);
+    s.subagents.clear();
+    s.handle(activity("main", "worker", "/root/new", "started"));
+    s.handle(json!({ "id": request[0]["id"], "result": { "data": [{ "item": command }] } }));
+    assert!(s.subagents.get("worker").unwrap().transcript.entries.is_empty());
+}
+
+#[test]
+fn subagent_turn_cannot_finish_the_parent_or_flush_its_queue() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.state.thread_id = Some("main".into());
+    s.send("Do the work".into(), vec![]);
+    let start = drain(&rx);
+    s.handle(json!({ "id": start[0]["id"], "result": { "turn": { "id": "parent" } } }));
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "main", "turn": { "id": "parent" } } }));
+    s.queue.push("Next task".into(), vec![]);
+    s.handle(activity("main", "worker", "/root/review", "started"));
+    s.handle(json!({ "method": "item/started", "params": {
+        "threadId": "main", "turnId": "parent", "item": { "type": "agentMessage", "id": "msg", "text": "Still " }
+    } }));
+    let started = s.state.turn_started;
+    let child = json!({ "id": "child", "rootTurnId": "parent" });
+    s.handle(json!({ "method": "thread/name/updated", "params": { "threadId": "worker", "threadName": "Worker" } }));
+    assert!(s.take_thread_title().is_none());
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "worker", "turn": child } }));
+    s.handle(json!({ "method": "item/agentMessage/delta", "params": {
+        "threadId": "worker", "turnId": "child", "itemId": "msg", "delta": "child text"
+    } }));
+    s.handle(json!({ "method": "item/completed", "params": {
+        "threadId": "worker", "turnId": "child", "item": { "type": "agentMessage", "id": "done", "text": "Child done" }
+    } }));
+    s.handle(json!({ "method": "turn/completed", "params": { "threadId": "worker", "turn": child } }));
+    assert!(drain(&rx).is_empty(), "child completion must not dispatch the next message");
+    assert!(s.busy && !s.finished && s.can_steer());
+    assert_eq!(s.state.active_turn_id.as_deref(), Some("parent"));
+    assert_eq!(s.state.turn_started, started);
+    assert_eq!(s.rewind_points().len(), 1);
+    assert_eq!(s.queue.items().len(), 1);
+    s.handle(json!({ "method": "item/agentMessage/delta", "params": {
+        "threadId": "main", "turnId": "parent", "itemId": "msg", "delta": "working"
+    } }));
+    assert!(matches!(&s.items[..], [Item::User { .. }, Item::Assistant(t)] if t == "Still working"));
+    s.steer("Adjust the task".into(), vec![]);
+    assert_eq!(drain(&rx)[0]["params"]["expectedTurnId"], "parent");
+    s.handle(json!({ "method": "turn/completed", "params": {
+        "threadId": "main", "turn": { "id": "parent", "status": "completed" }
+    } }));
+    let sent = drain(&rx);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[1]["method"], "turn/start");
+    assert_eq!(sent[1]["params"]["input"][0]["text"], "Next task");
+    assert!(s.busy && !s.finished && s.queue.is_empty());
+    assert_eq!(s.counts().0, 1);
+}
+
+#[test]
+fn stale_or_duplicate_completion_cannot_end_a_new_turn() {
+    let (mut s, rx) = codex_session(std::env::temp_dir());
+    s.state.thread_id = Some("main".into());
+    let completed = |id: &str| {
+        json!({ "method": "turn/completed", "params": {
+            "threadId": "main", "turn": { "id": id, "status": "completed" }
+        } })
+    };
+    s.send("Go".into(), vec![]);
+    let first = drain(&rx);
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "main", "turn": { "id": "first" } } }));
+    s.handle(completed("first"));
+    s.handle(completed("first"));
+    assert_eq!(s.counts().0, 1);
+    s.send("Again".into(), vec![]);
+    drain(&rx);
+    s.handle(json!({ "id": first[0]["id"], "result": { "turn": { "id": "first" } } }));
+    s.handle(completed("first"));
+    assert!(s.busy && !s.finished);
+    s.handle(json!({ "method": "turn/started", "params": { "threadId": "main", "turn": { "id": "second" } } }));
+    s.handle(completed("first"));
+    assert!(s.busy && s.can_steer());
+    assert!(drain(&rx).is_empty());
+    s.handle(completed("second"));
+    assert!(!s.busy && s.finished);
+    assert_eq!(s.counts().0, 2);
+}
+
+#[test]
+fn resumed_active_turn_remains_busy_and_uses_server_durations() {
+    let (mut s, _rx) = codex_session(std::env::temp_dir());
+    let id = s.state.alloc_id(super::OutgoingKind::ThreadResume);
+    s.handle(json!({ "id": id, "result": { "thread": {
+        "id": "main", "status": { "type": "active" }, "turns": [
+            { "id": "old", "status": "completed", "durationMs": 12500, "items": [] },
+            { "id": "current", "status": "inProgress", "items": [] }
+        ]
+    } } }));
+    assert!(s.busy && s.can_steer() && !s.finished);
+    assert!(matches!(s.items.last(), Some(Item::Result { duration_ms: 12500, .. })));
+    s.handle(json!({ "method": "turn/completed", "params": {
+        "threadId": "main", "turn": { "id": "current", "status": "completed", "durationMs": 31400 }
+    } }));
+    assert!(!s.busy && s.finished);
+    assert!(matches!(s.items.last(), Some(Item::Result { duration_ms: 31400, .. })));
+}
+
+#[test]
+fn subagent_requests_still_resolve_and_global_notices_still_arrive() {
+    let (mut s, _rx) = codex_session(std::env::temp_dir());
+    s.state.thread_id = Some("main".into());
+    s.handle(json!({ "method": "item/tool/requestUserInput", "id": 23, "params": {
+        "threadId": "worker", "questions": [{ "id": "target", "question": "Which target?" }]
+    } }));
+    assert!(s.waiting());
+    s.handle(json!({ "method": "serverRequest/resolved", "params": { "threadId": "worker", "requestId": 23 } }));
+    assert!(!s.waiting());
+    s.handle(json!({ "method": "warning", "params": { "threadId": null, "message": "Global warning" } }));
+    assert_eq!(s.take_notices()[0].text, "Global warning");
 }
 
 fn async_message(id: &str) -> Value {
@@ -455,6 +740,7 @@ fn steer_interrupt_and_rewind_protocol() {
     assert_eq!(intr[0]["params"]["turnId"], "turn-a");
 
     s.handle(json!({ "method": "turn/completed", "params": { "turn": { "id": "turn-a", "status": "interrupted" } } }));
+    assert!(matches!(s.items.last(), Some(Item::Result { is_error: true, .. })));
     assert_eq!(drain(&rx)[0]["method"], "account/rateLimits/read");
     let points = s.rewind_points();
     assert_eq!(points.len(), 1);

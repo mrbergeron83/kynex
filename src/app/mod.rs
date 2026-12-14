@@ -141,6 +141,7 @@ pub struct KynexApp {
     pane_agents: HashMap<PaneId, agent_cli::AgentId>,
     /// All live native Claude Code chat instances across open workspaces (visible OR parked).
     claude_chats: HashMap<agent_cli::AgentId, claude_chat::LiveClaudeChat>,
+    subagent_ui: agents_pane::SubagentUi,
     /// Each folder's Claude prompt history and drafts, shared by its Claude panes.
     claude_histories: HashMap<PathBuf, crate::claude_pane::SharedHistory>,
     /// Which [`claude_chat::LiveClaudeChat`] is currently mounted in each `ClaudeChat` pane.
@@ -400,6 +401,7 @@ impl KynexApp {
             agent_instances: HashMap::new(),
             pane_agents: HashMap::new(),
             claude_chats: HashMap::new(),
+            subagent_ui: agents_pane::SubagentUi::default(),
             claude_histories: HashMap::new(),
             pane_claude: HashMap::new(),
             agent_pickers: HashMap::new(),

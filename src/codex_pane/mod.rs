@@ -389,6 +389,9 @@ impl CodexPane {
     }
 
     pub(super) fn sync(&mut self, cx: &mut Context<Self>) {
+        if self.session.subagents.take_changed() {
+            cx.emit(CodexChatEvent::SubagentsChanged);
+        }
         if let Some(id) = self.session.kept_id().map(str::to_string)
             && self.reported_id.as_deref() != Some(id.as_str())
         {

@@ -5,6 +5,16 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.54] - 2026-12-14
+
+### Added
+
+- The Agents pane groups native Codex subagents under their parent chat. Expand a branch to see tasks, status and elapsed time, or select a child to inspect its read-only transcript (#600).
+
+### Fixed
+
+- Codex now keeps the main turn running when a subagent finishes. Child replies no longer appear as the final answer or trigger queued messages early. Reopened chats show saved turn durations when available (#600).
+
 ## [0.0.53] - 2026-12-12
 
 ### Fixed
@@ -1202,7 +1212,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.53...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.54...HEAD
+[0.0.54]: https://github.com/mrbergeron83/kynex/compare/v0.0.53...v0.0.54
 [0.0.53]: https://github.com/mrbergeron83/kynex/compare/v0.0.52...v0.0.53
 [0.0.52]: https://github.com/mrbergeron83/kynex/compare/v0.0.51...v0.0.52
 [0.0.51]: https://github.com/mrbergeron83/kynex/compare/v0.0.50...v0.0.51

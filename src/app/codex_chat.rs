@@ -125,6 +125,11 @@ impl KynexApp {
         cx: &mut Context<Self>,
     ) {
         match ev {
+            CodexChatEvent::SubagentsChanged => {
+                if self.agents_pane_open() {
+                    cx.notify();
+                }
+            }
             CodexChatEvent::StatusChanged { state, detail } => {
                 let looking = self.is_looking_at(agent_id);
                 let effective = if *state == AgentState::Done && looking { AgentState::Idle } else { *state };
