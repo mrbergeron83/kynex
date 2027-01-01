@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The **Claude CLI** pane no longer jumps whole screens per mouse wheel notch in long sessions: Claude's own wheel acceleration, which Kynex's smooth scrolling set off, is turned off there (#617).
+
 ## [0.0.56] - 2027-01-01
 
 ### Fixed
