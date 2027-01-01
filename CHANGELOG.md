@@ -5,6 +5,8 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.56] - 2027-01-01
+
 ### Fixed
 
 - The **Claude CLI** pane glides line by line with the mouse wheel instead of jumping about 21 lines per notch. A scroll speed you set yourself (`/scroll-speed`) still applies (#613).
@@ -1226,7 +1228,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.55...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.56...HEAD
+[0.0.56]: https://github.com/mrbergeron83/kynex/compare/v0.0.55...v0.0.56
 [0.0.55]: https://github.com/mrbergeron83/kynex/compare/v0.0.54...v0.0.55
 [0.0.54]: https://github.com/mrbergeron83/kynex/compare/v0.0.53...v0.0.54
 [0.0.53]: https://github.com/mrbergeron83/kynex/compare/v0.0.52...v0.0.53
