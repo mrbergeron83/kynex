@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::hooks::{HookReport, HookState};
 use crate::paths::data_dir;
 
-const BUILT_IN: [&str; 6] = [
+const BUILT_IN: [&str; 7] = [
+    include_str!("agent_rules/claude.json"),
     include_str!("agent_rules/grok.json"),
     include_str!("agent_rules/agy.json"),
     include_str!("agent_rules/codex.json"),
@@ -551,10 +552,9 @@ mod tests {
         let (all, errors) = rules(Path::new("/no/such/dir"));
         assert!(errors.is_empty());
         let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
-        for id in ["grok", "agy", "codex", "copilot", "cursor", "opencode"] {
+        for id in ["claude", "grok", "agy", "codex", "copilot", "cursor", "opencode"] {
             assert!(ids.contains(&id), "{id}");
         }
-        assert!(!ids.contains(&"claude"));
     }
 
     #[test]

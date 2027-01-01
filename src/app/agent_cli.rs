@@ -578,6 +578,7 @@ impl KynexApp {
             provider.as_str(),
             agent_cli::CLAUDE
                 | agent_cli::CLAUDE_OPENROUTER
+                | agent_cli::CLAUDE_CLI
                 | agent_cli::AGY
                 | agent_cli::AGY_OPENROUTER
                 | agent_cli::GROK

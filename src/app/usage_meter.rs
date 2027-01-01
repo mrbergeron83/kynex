@@ -103,7 +103,7 @@ impl KynexApp {
                 let limits = self.codex_usage.as_ref()?;
                 usage_pill(("pane-codex-usage", n), None, "Codex usage limits", limits, now, t)
             }
-            agent_cli::CLAUDE => {
+            agent_cli::CLAUDE | agent_cli::CLAUDE_CLI => {
                 let limits = self.usage.as_ref()?;
                 usage_pill(("pane-claude-usage", n), None, "Claude usage limits", limits, now, t)
             }

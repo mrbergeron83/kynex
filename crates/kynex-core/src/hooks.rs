@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 /// The lifecycle state a CLI hook reports for its `agent_cli` pane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -42,7 +43,7 @@ pub struct HookReport {
 pub fn parse_payload(provider: &str, event_hint: Option<&str>, stdin: &str) -> HookReport {
     let v: Value = serde_json::from_str(stdin.trim()).unwrap_or(Value::Null);
     match provider.trim().to_ascii_lowercase().as_str() {
-        "claude" | "claude-openrouter" => parse_claude(event_hint, &v),
+        "claude" | "claude-openrouter" | "claude-cli" => parse_claude(event_hint, &v),
         "agy" | "agy-openrouter" => parse_agy(event_hint, &v),
         "codex" => parse_codex(event_hint, &v),
         _ => parse_generic(event_hint, &v),
@@ -215,6 +216,48 @@ pub fn stdout_response(provider: &str) -> Option<&'static str> {
         "agy" | "agy-openrouter" => Some("{}"),
         _ => None,
     }
+}
+
+/// The session-only `--settings` JSON for a Claude Code terminal pane: lifecycle hooks that run
+/// `knx hook <provider> <event>`, so the pane's state and session id don't depend on the screen.
+pub fn claude_settings_json(provider_id: &str) -> String {
+    let hook = |event: &str, with_matcher: bool| -> Value {
+        let entry = json!({ "type": "command", "command": format!("knx hook {provider_id} {event}") });
+        if with_matcher { json!([{ "matcher": "*", "hooks": [entry] }]) } else { json!([{ "hooks": [entry] }]) }
+    };
+    json!({
+        "hooks": {
+            "SessionStart": hook("SessionStart", false),
+            "UserPromptSubmit": hook("UserPromptSubmit", false),
+            "PreToolUse": hook("PreToolUse", true),
+            "PermissionRequest": hook("PermissionRequest", true),
+            "Notification": hook("Notification", false),
+            "Stop": hook("Stop", false),
+            "SessionEnd": hook("SessionEnd", false),
+        }
+    })
+    .to_string()
+}
+
+/// Writes [`claude_settings_json`] to a content-addressed file under `<data dir>/hooks/`, for
+/// `claude --settings <path>` (a path avoids Windows command-line quoting). Blocks on the file
+/// write the first time a given config is needed.
+pub fn write_claude_settings(provider_id: &str) -> Option<PathBuf> {
+    let text = claude_settings_json(provider_id);
+    let hash: String = Sha256::digest(text.as_bytes()).iter().take(6).map(|b| format!("{b:02x}")).collect();
+    let dir = crate::paths::data_dir().join("hooks");
+    let file = dir.join(format!("claude-{hash}.json"));
+    if std::fs::read_to_string(&file).is_ok_and(|t| t == text) {
+        return Some(file);
+    }
+    std::fs::create_dir_all(&dir).ok()?;
+    let part = dir.join(format!("claude-{hash}.json.{}", std::process::id()));
+    std::fs::write(&part, &text).ok()?;
+    if std::fs::rename(&part, &file).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return std::fs::read_to_string(&file).is_ok_and(|t| t == text).then_some(file);
+    }
+    Some(file)
 }
 
 /// The shell command for one Antigravity (`agy`) hook event: runs `"%KYNEX_HOOK_BIN%" hook agy <event>`
@@ -461,6 +504,16 @@ mod tests {
         assert_eq!(parse_payload("claude", Some("Stop"), "not json").state, Some(HookState::Done));
         let bad_id = parse_payload("claude", None, r#"{"hook_event_name":"SessionStart","session_id":"../evil"}"#);
         assert_eq!(bad_id.session_id, None);
+    }
+
+    #[test]
+    fn claude_settings_hook_every_lifecycle_event_to_knx() {
+        let v: Value = serde_json::from_str(&claude_settings_json("claude-cli")).unwrap();
+        assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], "knx hook claude-cli SessionStart");
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
+        assert!(v["hooks"]["Stop"][0].get("matcher").is_none());
+        let stop = parse_payload("claude-cli", Some("Stop"), r#"{"session_id":"abc-123"}"#);
+        assert_eq!(stop.state, Some(HookState::Done));
     }
 
     #[test]
