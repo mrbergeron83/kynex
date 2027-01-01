@@ -81,7 +81,7 @@ A cargo workspace with two crates:
   - `agent_cli.rs` — provider catalog (`claude`, `claude-openrouter`, `agy`, `agy-openrouter`,
     `grok`, `codex`, and `agent_rules` CLIs) and `build_spec` constructing `ShellSpec` with clean env,
     native CLI hooks / Codex `notify` overrides, and OpenRouter overrides for Claude and Antigravity
-  - `hooks.rs` — native CLI hook config generator (`agy`) and JSON payload parser invoked by
+  - `hooks.rs` — native CLI hook config generator (`agy`, `claude-cli`) and JSON payload parser invoked by
     `knx hook <provider> [event] [payload]` (including Codex `notify` and `hooks.json` events)
   - `sessions.rs` — reading past sessions from each CLI's native on-disk storage (`~/.claude/projects`,
     `~/.grok/sessions`, `~/.codex/sessions` + `session_index.jsonl`, `~/.gemini/antigravity-cli`,

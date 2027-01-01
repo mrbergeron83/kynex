@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Claude CLI** terminal provider next to the native **Claude Code** chat: the real `claude` TUI in a pane, with hook-based status, session history and resume. As in every terminal pane, Ctrl+click (Cmd+click on macOS) a file path to open it, and hover an image path to preview it (#610).
+
 ## [0.0.54] - 2026-12-14
 
 ### Added

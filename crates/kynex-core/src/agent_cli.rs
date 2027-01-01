@@ -1,7 +1,8 @@
 //! Pure interactive CLI providers for `agent_cli` terminal panes, plus the shared provider catalog.
 //!
 //! Claude Code (`claude`, `claude-openrouter`) runs in Kynex's native `ClaudeChat` pane rather
-//! than a terminal PTY. Every other provider (`agy`, `agy-openrouter`, `grok`, and `agent_rules`
+//! than a terminal PTY; `claude-cli` is the same CLI as its own terminal TUI. Every other provider
+//! (`agy`, `agy-openrouter`, `grok`, and `agent_rules`
 //! CLIs) runs its own native interactive CLI directly inside Kynex's GPU terminal (preserving each
 //! CLI's TUI, permissions, slash commands, MCP servers, and auto-updater). OpenRouter overrides are
 //! supported for **Claude Code** (`claude-openrouter`) and **Antigravity** (`agy-openrouter`),
@@ -13,12 +14,13 @@ use crate::agent_panes::{self, AgentRule};
 use crate::control::agent as control_agent;
 use crate::hooks;
 use crate::layout::PaneId;
-use crate::provider::DEFAULT_ANTIGRAVITY_MODEL;
+use crate::provider::{DEFAULT_ANTIGRAVITY_MODEL, Launch};
 use crate::terminal::{ShellKind, ShellSpec};
 use crate::user_commands;
 
 pub const CLAUDE: &str = "claude";
 pub const CLAUDE_OPENROUTER: &str = "claude-openrouter";
+pub const CLAUDE_CLI: &str = "claude-cli";
 pub const AGY: &str = "agy";
 pub const AGY_OPENROUTER: &str = "agy-openrouter";
 pub const GROK: &str = "grok";
@@ -57,6 +59,7 @@ pub fn normalize_provider_id(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "anthropic" | "claude" => CLAUDE.into(),
         "openrouter" | "openrouter-chat" | "claude-openrouter" => CLAUDE_OPENROUTER.into(),
+        "claude-cli" | "claude-terminal" => CLAUDE_CLI.into(),
         "antigravity" | "agy-openrouter" => AGY_OPENROUTER.into(),
         "agy" => AGY.into(),
         "grok" => GROK.into(),
@@ -81,6 +84,7 @@ pub fn label(provider: &str, rules: &[AgentRule]) -> String {
     match provider {
         CLAUDE => "Claude Code".into(),
         CLAUDE_OPENROUTER => "Claude Code (OpenRouter)".into(),
+        CLAUDE_CLI => "Claude CLI".into(),
         AGY => "Antigravity".into(),
         AGY_OPENROUTER => "Antigravity (OpenRouter)".into(),
         GROK => "Grok Build".into(),
@@ -95,6 +99,7 @@ pub fn badge(provider: &str, rules: &[AgentRule]) -> String {
     match provider {
         CLAUDE => "Claude".into(),
         CLAUDE_OPENROUTER => "Claude · OR".into(),
+        CLAUDE_CLI => "Claude CLI".into(),
         AGY => "Agy".into(),
         AGY_OPENROUTER => "Agy · OR".into(),
         GROK => "Grok".into(),
@@ -107,7 +112,7 @@ pub fn badge(provider: &str, rules: &[AgentRule]) -> String {
 /// The `agent_rules` ID used for screen-pattern tracking of `provider`.
 pub fn rule_id(provider: &str) -> &str {
     match provider {
-        CLAUDE | CLAUDE_OPENROUTER => CLAUDE,
+        CLAUDE | CLAUDE_OPENROUTER | CLAUDE_CLI => CLAUDE,
         AGY | AGY_OPENROUTER => AGY,
         CODEX | CODEX_CLI => CODEX,
         other => other,
@@ -143,6 +148,15 @@ pub fn catalog(rules: &[AgentRule], has_openrouter_key: bool) -> Vec<ProviderEnt
                 "Add an OpenRouter key in Settings → Providers".into()
             },
             uses_openrouter: true,
+            installed: claude_ok,
+            builtin: true,
+        },
+        ProviderEntry {
+            id: CLAUDE_CLI.into(),
+            label: "Claude CLI".into(),
+            short_badge: "Claude CLI".into(),
+            description: "Pure `claude` terminal TUI with your Anthropic login".into(),
+            uses_openrouter: false,
             installed: claude_ok,
             builtin: true,
         },
@@ -225,7 +239,31 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
 
     let (program, args) = match provider.as_str() {
         CLAUDE | CLAUDE_OPENROUTER => {
-            return Err("Claude Code runs in Kynex's native ClaudeChat pane, not in a terminal PTY.".into());
+            return Err(
+                "Claude Code runs in Kynex's native ClaudeChat pane, not in a terminal PTY (use Claude CLI for terminal)."
+                    .into(),
+            );
+        }
+        CLAUDE_CLI => {
+            let program = resolve_claude()?;
+            // The user's own login, key or gateway; only a hand-made OpenRouter setup is dropped.
+            let diff = Launch::Anthropic.env(std::env::vars_os());
+            env.extend(diff.set.into_iter().map(|(k, v)| (k.to_string(), v)));
+            env_remove.extend(diff.remove.into_iter().filter_map(|s| s.into_string().ok()));
+            let mut args = Vec::new();
+            if let Some(settings) = hooks::write_claude_settings(CLAUDE_CLI) {
+                args.push("--settings".into());
+                args.push(settings.to_string_lossy().into_owned());
+            }
+            if let Some(model) = req.model.map(str::trim).filter(|m| !m.is_empty()) {
+                args.push("--model".into());
+                args.push(model.to_string());
+            }
+            if let Some(id) = req.resume_id.filter(|s| !s.trim().is_empty()) {
+                args.push("--resume".into());
+                args.push(id.to_string());
+            }
+            (program, args)
         }
         CODEX => {
             return Err(
@@ -318,6 +356,16 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
         title: Some(title),
         history: None,
     })
+}
+
+fn resolve_claude() -> Result<PathBuf, String> {
+    let p = crate::cli::program();
+    if p.is_file() {
+        Ok(p)
+    } else {
+        user_commands::find_program("claude", Path::new("."))
+            .map_err(|_| "Claude Code (`claude`) isn't installed. Install it from Settings → Providers.".into())
+    }
 }
 
 fn resolve_agy() -> Result<PathBuf, String> {
@@ -415,6 +463,7 @@ mod tests {
         assert_eq!(normalize_provider_id("agy"), AGY);
         assert_eq!(normalize_provider_id("grok"), GROK);
         assert_eq!(normalize_provider_id("codex"), "codex");
+        assert_eq!(normalize_provider_id("claude-terminal"), CLAUDE_CLI);
     }
 
     #[test]
@@ -426,6 +475,8 @@ mod tests {
         assert!(!is_claude_chat(GROK));
         assert!(is_claude_chat("codex"));
         assert!(!is_claude_chat(CODEX_CLI));
+        assert!(!is_claude_chat(CLAUDE_CLI));
+        assert_eq!(rule_id(CLAUDE_CLI), CLAUDE);
         assert_eq!(rule_id(CODEX_CLI), CODEX);
         assert!(!is_claude_chat("cursor"));
     }
@@ -457,6 +508,9 @@ mod tests {
         assert!(claude.description.contains("chat & composer"));
         let claude_or = entries.iter().find(|e| e.id == CLAUDE_OPENROUTER).unwrap();
         assert!(claude_or.description.contains("chat & composer"));
+        let claude_cli = entries.iter().find(|e| e.id == CLAUDE_CLI).unwrap();
+        assert!(claude_cli.description.contains("terminal TUI"));
+        assert_eq!(entries.iter().filter(|e| rule_id(&e.id) == CLAUDE).count(), 3);
     }
 
     #[test]
