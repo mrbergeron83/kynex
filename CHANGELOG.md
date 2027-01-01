@@ -5,9 +5,15 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.0.55] - 2026-12-31
+
 ### Added
 
 - **Claude CLI** terminal provider next to the native **Claude Code** chat: the real `claude` TUI in a pane, with hook-based status, session history and resume. As in every terminal pane, Ctrl+click (Cmd+click on macOS) a file path to open it, and hover an image path to preview it (#610).
+
+### Security
+
+- Updated `zbus` and `zvariant` (Linux keychain access) past RUSTSEC-2026-0724, 0740, 0741 and 0752 (#608).
 
 ## [0.0.54] - 2026-12-14
 
@@ -1216,7 +1222,8 @@ First public version.
 - Kynex brand: Instrument · Petrol themes, bundled fonts, app icon.
 - Release workflow building Windows, macOS and Linux archives with third-party licenses.
 
-[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.54...HEAD
+[Unreleased]: https://github.com/mrbergeron83/kynex/compare/v0.0.55...HEAD
+[0.0.55]: https://github.com/mrbergeron83/kynex/compare/v0.0.54...v0.0.55
 [0.0.54]: https://github.com/mrbergeron83/kynex/compare/v0.0.53...v0.0.54
 [0.0.53]: https://github.com/mrbergeron83/kynex/compare/v0.0.52...v0.0.53
 [0.0.52]: https://github.com/mrbergeron83/kynex/compare/v0.0.51...v0.0.52
