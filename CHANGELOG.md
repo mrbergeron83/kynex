@@ -5,6 +5,10 @@ and versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- The **Claude CLI** pane glides line by line with the mouse wheel instead of jumping about 21 lines per notch. A scroll speed you set yourself (`/scroll-speed`) still applies (#613).
+
 ## [0.0.55] - 2026-12-31
 
 ### Added
