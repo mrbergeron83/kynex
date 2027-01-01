@@ -250,6 +250,7 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
             let diff = Launch::Anthropic.env(std::env::vars_os());
             env.extend(diff.set.into_iter().map(|(k, v)| (k.to_string(), v)));
             env_remove.extend(diff.remove.into_iter().filter_map(|s| s.into_string().ok()));
+            env.extend(claude_scroll_env(std::env::var_os(CLAUDE_SCROLL_SPEED).is_some()));
             let mut args = Vec::new();
             if let Some(settings) = hooks::write_claude_settings(CLAUDE_CLI) {
                 args.push("--settings".into());
@@ -356,6 +357,15 @@ pub fn build_spec(req: &LaunchRequest<'_>) -> Result<ShellSpec, String> {
         title: Some(title),
         history: None,
     })
+}
+
+const CLAUDE_SCROLL_SPEED: &str = "CLAUDE_CODE_SCROLL_SPEED";
+
+/// One line per wheel event for Claude's full-screen TUI. Kynex glides a notch as one event per
+/// line of height; Claude's default of three lines for each would jump about 21 lines a notch.
+/// A speed the user set themselves stays.
+fn claude_scroll_env(user_set: bool) -> Option<(String, String)> {
+    (!user_set).then(|| (CLAUDE_SCROLL_SPEED.into(), "1".into()))
 }
 
 fn resolve_claude() -> Result<PathBuf, String> {
@@ -499,6 +509,12 @@ mod tests {
 
         let or_req = LaunchRequest { provider: CLAUDE_OPENROUTER, ..req };
         assert!(build_spec(&or_req).unwrap_err().contains("ClaudeChat"));
+    }
+
+    #[test]
+    fn claude_cli_scrolls_a_line_per_wheel_event_unless_the_user_chose() {
+        assert_eq!(claude_scroll_env(false), Some(("CLAUDE_CODE_SCROLL_SPEED".into(), "1".into())));
+        assert_eq!(claude_scroll_env(true), None);
     }
 
     #[test]
