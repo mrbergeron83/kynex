@@ -220,6 +220,8 @@ pub fn stdout_response(provider: &str) -> Option<&'static str> {
 
 /// The session-only `--settings` JSON for a Claude Code terminal pane: lifecycle hooks that run
 /// `knx hook <provider> <event>`, so the pane's state and session id don't depend on the screen.
+/// Wheel acceleration is off: Kynex glides one notch as several quick wheel events, which Claude
+/// takes for a fast spin and answers by jumping whole screens.
 pub fn claude_settings_json(provider_id: &str) -> String {
     let hook = |event: &str, with_matcher: bool| -> Value {
         let entry = json!({ "type": "command", "command": format!("knx hook {provider_id} {event}") });
@@ -234,7 +236,8 @@ pub fn claude_settings_json(provider_id: &str) -> String {
             "Notification": hook("Notification", false),
             "Stop": hook("Stop", false),
             "SessionEnd": hook("SessionEnd", false),
-        }
+        },
+        "wheelScrollAccelerationEnabled": false,
     })
     .to_string()
 }
@@ -512,6 +515,7 @@ mod tests {
         assert_eq!(v["hooks"]["SessionStart"][0]["hooks"][0]["command"], "knx hook claude-cli SessionStart");
         assert_eq!(v["hooks"]["PermissionRequest"][0]["matcher"], "*");
         assert!(v["hooks"]["Stop"][0].get("matcher").is_none());
+        assert_eq!(v["wheelScrollAccelerationEnabled"], false);
         let stop = parse_payload("claude-cli", Some("Stop"), r#"{"session_id":"abc-123"}"#);
         assert_eq!(stop.state, Some(HookState::Done));
     }
